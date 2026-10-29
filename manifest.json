@@ -1,0 +1,360 @@
+{
+  "version": 1,
+  "framework": "react",
+  "title": "Fotissimo",
+  "entry": "src/main.jsx",
+  "extraLibs": [],
+  "components": [
+    {
+      "name": "contracts",
+      "file": "src/contracts.js",
+      "type": "contracts",
+      "description": ""
+    },
+    {
+      "name": "sample",
+      "file": "src/data/sample.js",
+      "type": "data",
+      "description": ""
+    },
+    {
+      "name": "bindings.generated",
+      "file": "src/bindings.generated.js",
+      "type": "hook",
+      "description": ""
+    },
+    {
+      "name": "useLibrary",
+      "file": "src/hooks/useLibrary.js",
+      "type": "hook",
+      "description": ""
+    },
+    {
+      "name": "useOrg",
+      "file": "src/hooks/useOrg.js",
+      "type": "hook",
+      "description": ""
+    },
+    {
+      "name": "AlbumsView",
+      "file": "src/components/AlbumsView.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "ConfirmDialog",
+      "file": "src/components/ConfirmDialog.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "HelpDialog",
+      "file": "src/components/HelpDialog.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "Lightbox",
+      "file": "src/components/Lightbox.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "LightboxPanel",
+      "file": "src/components/LightboxPanel.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "Logo",
+      "file": "src/components/Logo.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "PeopleView",
+      "file": "src/components/PeopleView.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "PhotoGrid",
+      "file": "src/components/PhotoGrid.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "QrShare",
+      "file": "src/components/QrShare.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "SettingsView",
+      "file": "src/components/SettingsView.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "SharedView",
+      "file": "src/components/SharedView.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "Sidebar",
+      "file": "src/components/Sidebar.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "StorageTargets",
+      "file": "src/components/StorageTargets.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "TopBar",
+      "file": "src/components/TopBar.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "UploadDialog",
+      "file": "src/components/UploadDialog.jsx",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "analyze",
+      "file": "src/lib/analyze.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "date",
+      "file": "src/lib/date.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "download",
+      "file": "src/lib/download.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "exif",
+      "file": "src/lib/exif.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "persist",
+      "file": "src/lib/persist.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "qr",
+      "file": "src/lib/qr.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "search",
+      "file": "src/lib/search.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "thumbs",
+      "file": "src/lib/thumbs.js",
+      "type": "component",
+      "description": ""
+    },
+    {
+      "name": "App",
+      "file": "src/App.jsx",
+      "type": "root",
+      "description": ""
+    }
+  ],
+  "design": {
+    "description": "KI-Bildstudio: Bilder generieren oder hochladen, nach Art. 50 EU AI Act einordnen, transparent kennzeichnen, dokumentieren und im Archiv der Wissensdatenbank speichern.",
+    "aesthetic": "modern-professional",
+    "theme_profile": "domain-neutral",
+    "color_mode": "light",
+    "font_heading": "Sora",
+    "font_body": "Source Sans 3",
+    "theme_overrides_light": {
+      "background": "40 25% 98%",
+      "foreground": "195 30% 12%",
+      "card": "0 0% 100%",
+      "card-foreground": "195 30% 12%",
+      "popover": "0 0% 100%",
+      "popover-foreground": "195 30% 12%",
+      "primary": "188 72% 24%",
+      "primary-foreground": "0 0% 100%",
+      "secondary": "185 20% 94%",
+      "secondary-foreground": "188 60% 18%",
+      "muted": "40 15% 94%",
+      "muted-foreground": "195 12% 36%",
+      "accent": "30 85% 93%",
+      "accent-foreground": "24 75% 30%",
+      "destructive": "0 70% 42%",
+      "destructive-foreground": "0 0% 100%",
+      "border": "190 12% 86%",
+      "input": "190 12% 80%",
+      "ring": "188 72% 30%",
+      "chart-1": "188 72% 28%",
+      "chart-2": "28 80% 50%",
+      "chart-3": "160 45% 38%",
+      "chart-4": "42 85% 50%",
+      "chart-5": "205 35% 45%"
+    },
+    "theme_overrides_dark": {
+      "background": "195 30% 8%",
+      "foreground": "40 20% 94%",
+      "card": "195 26% 11%",
+      "card-foreground": "40 20% 94%",
+      "popover": "195 26% 11%",
+      "popover-foreground": "40 20% 94%",
+      "primary": "185 55% 48%",
+      "primary-foreground": "195 40% 8%",
+      "secondary": "192 22% 18%",
+      "secondary-foreground": "40 20% 94%",
+      "muted": "192 20% 16%",
+      "muted-foreground": "190 10% 70%",
+      "accent": "26 50% 22%",
+      "accent-foreground": "30 85% 80%",
+      "destructive": "0 65% 55%",
+      "destructive-foreground": "0 0% 100%",
+      "border": "192 18% 22%",
+      "input": "192 18% 26%",
+      "ring": "185 55% 48%",
+      "chart-1": "185 55% 48%",
+      "chart-2": "28 80% 60%",
+      "chart-3": "160 45% 50%",
+      "chart-4": "42 85% 60%",
+      "chart-5": "205 40% 60%"
+    },
+    "radius": "0.5rem"
+  },
+  "dataSources": [],
+  "projectFiles": [],
+  "syncedAssets": [
+    {
+      "source": "chat:4c517269-2006-4fd0-b743-eba0d667d9a4",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-5e8a7122",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-5e8a7122.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 196,
+      "height": 990,
+      "size_bytes": 125524
+    },
+    {
+      "source": "chat:6f68dfbf-b9e9-497b-8b32-c3e186289e78",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-926f629c",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-926f629c.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 1566,
+      "height": 298,
+      "size_bytes": 41942
+    },
+    {
+      "source": "chat:d211a909-5055-447f-81e2-08f2537d02b2",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "fotissimo_logo.png",
+      "alias": "fotissimo_logo-5f9aa103",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/fotissimo_logo-5f9aa103.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 332,
+      "height": 116,
+      "size_bytes": 63150
+    },
+    {
+      "source": "chat:dc58660d-f008-411c-8db0-30b06f981384",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-eee47b2f",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-eee47b2f.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 1572,
+      "height": 1262,
+      "size_bytes": 294720
+    },
+    {
+      "source": "chat:e541f4dc-e56e-4e8d-b438-efc8c65c44cf",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-5dce03e4",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-5dce03e4.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 680,
+      "height": 1002,
+      "size_bytes": 198057
+    },
+    {
+      "source": "chat:f0dd7e86-8544-4aee-abef-0655fa2b28ed",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-274ffb6a",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-274ffb6a.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 879,
+      "height": 157,
+      "size_bytes": 30625
+    },
+    {
+      "source": "chat:f6f4dcb4-3242-4b2f-8e68-5bfc4855f634",
+      "origin": "chat",
+      "skill": "chat upload",
+      "path": "image.png",
+      "alias": "image-f66048f0",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/image-f66048f0.png",
+      "mime_type": "image/png",
+      "role": "image",
+      "font_family": null,
+      "width": 1260,
+      "height": 1206,
+      "size_bytes": 186874
+    },
+    {
+      "source": "unbenanntes-designsystem:assets/logos/chancen_der_ki_logo.jpg",
+      "origin": "skill",
+      "skill": "unbenanntes-designsystem",
+      "path": "assets/logos/chancen_der_ki_logo.jpg",
+      "alias": "chancen_der_ki_logo-43bbf06b",
+      "storage_path": "dOltGihxhClVkT0Sa4SI7/1066d4d9-08a9-4bdc-b0d8-2e902a675b3a/assets/chancen_der_ki_logo-43bbf06b.jpg",
+      "mime_type": "image/jpeg",
+      "role": "image",
+      "font_family": null,
+      "width": 100,
+      "height": 100,
+      "size_bytes": 5093
+    }
+  ]
+}

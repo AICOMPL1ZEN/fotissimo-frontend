@@ -1,0 +1,218 @@
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { kb, user, getSpaceId, ready, store } from '@nuwacom/sdk';
+import { toast } from 'sonner';
+import { usePersisted } from '@/lib/persist.js';
+import { LEGACY_SOURCES, SOURCE } from '@/data/sample.js';
+
+const unionIds = (s, c) => (Array.isArray(s) ? [...new Set([...s, ...c])] : c);
+const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
+const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
+const rowTime = r => r.updated_at || r.created_at || '';
+
+async function pool(items, limit, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (i < items.length) await fn(items[i++]);
+    });
+    await Promise.all(workers);
+}
+
+export function managedWithThumb(d) {
+    const md = d?.metadata || {};
+    return LEGACY_SOURCES.includes(md.source) && md.kind !== 'hide'
+        && typeof md.thumb === 'string' && md.thumb.startsWith('data:');
+}
+
+export function buildFromDetail(d, spaceId) {
+    const md = d.metadata || {};
+    const fm = md.fileMeta || {};
+    const createdAt = md.uploadedAt || d.updated_at || d.created_at;
+    return {
+        id: `kb-${d.id}`, kbId: d.id,
+        kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
+        title: md.title || d.title || d.name,
+        dateIso: fm.dateTaken || createdAt,
+        ratio: fm.width && fm.height ? fm.width / fm.height : 1,
+        place: md.place || '', people: Array.isArray(md.people) ? md.people : [], tags: [],
+        favorite: false, src: null, thumb: md.thumb,
+        kbHref: spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null,
+        uploadedBy: md.uploadedBy || '', uploadedById: md.uploadedById || null,
+        uploadedAt: md.uploadedAt || null, createdAt,
+        aiTags: md.aiTags || [], aiCaption: md.aiCaption || '', aiText: md.aiText || '',
+        meta: fm, history: [],
+    };
+}
+
+export function compactOverlay(overlay, hiddenKbIds, budget = 60000) {
+    const out = {};
+    for (const [id, v] of Object.entries(overlay)) {
+        if (hiddenKbIds.has(id.replace(/^kb-/, ''))) continue;
+        const next = { ...v };
+        if (next.aiText) next.aiText = next.aiText.slice(0, 400);
+        if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
+        if (next.history) next.history = next.history.slice(-8);
+        out[id] = next;
+    }
+    const size = () => JSON.stringify(out).length;
+    if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
+    if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
+    return out;
+}
+
+export default function useLibrary() {
+    const [me, setMe] = useState(null);
+    const [spaceId, setSpaceId] = useState(null);
+    const [session, setSession] = useState([]);
+    const [details, setDetails] = useState({});
+    const [candidates, setCandidates] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [backgroundDone, setBackgroundDone] = useState(false);
+    const [error, setError] = useState(null);
+    const [kbHidden, setKbHidden] = useState({ ids: [], before: null });
+    const [favIds, setFavIds] = usePersisted('favIds', [], unionIds);
+    const [hiddenIds, setHiddenIds] = usePersisted('hiddenIds', [], unionIds);
+    const [hiddenBefore, setHiddenBefore] = usePersisted('hiddenBefore', null, maxIso);
+    const [overlay, setOverlay] = usePersisted('photoMeta', {}, mergeObj);
+    const tried = useRef(new Set());
+    const spaceRef = useRef(null);
+
+    const hydrate = useCallback(async (rows, limit) => {
+        const todo = rows.filter(r => !tried.current.has(r.id));
+        todo.forEach(r => tried.current.add(r.id));
+        let buffer = {};
+        let n = 0;
+        const flush = () => {
+            const b = buffer;
+            buffer = {};
+            if (Object.keys(b).length) setDetails(prev => ({ ...prev, ...b }));
+        };
+        await pool(todo, limit, async r => {
+            try {
+                const d = await kb.get(r.id);
+                if (managedWithThumb(d)) { const e = buildFromDetail(d, spaceRef.current); buffer[e.id] = e; }
+            } catch (e) {
+                tried.current.delete(r.id);
+                console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
+            }
+            if (++n % 8 === 0) flush();
+        });
+        flush();
+    }, []);
+
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            try {
+                const [info, sid] = await Promise.all([user.me(), getSpaceId().catch(() => null)]);
+                if (!alive) return;
+                spaceRef.current = sid;
+                setMe(info);
+                setSpaceId(sid);
+                const rows = [];
+                let cursor = null;
+                do {
+                    const page = await kb.search('', { limit: 100, cursor });
+                    rows.push(...(page.data || []));
+                    cursor = page.hasMore ? page.nextCursor : null;
+                } while (cursor && rows.length < 5000);
+
+                const prefix = `fotissimo-hide-${info.id}-`;
+                const ids = new Set();
+                let before = null;
+                await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
+                    const md = (await kb.get(m.id)).metadata || {};
+                    if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
+                    (md.ids || []).forEach(x => ids.add(x));
+                    before = maxIso(before, md.before);
+                });
+                if (!alive) return;
+                setKbHidden({ ids: [...ids], before });
+
+                const cands = rows
+                    .filter(r => /^(image|video)\//.test(r.mime_type || ''))
+                    .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
+                setCandidates(cands);
+                await ready;
+                const fav = new Set(store.get('favIds', []) || []);
+                const weekAgo = Date.now() - 7 * 864e5;
+                const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
+                await hydrate(prio, 4);
+                if (!alive) return;
+                setLoading(false);
+                await hydrate(cands, 2);
+                if (alive) setBackgroundDone(true);
+            } catch (e) {
+                if (alive) { setError(e); setLoading(false); setBackgroundDone(true); }
+            }
+        })();
+        return () => { alive = false; };
+    }, [hydrate]);
+
+    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
+    const cutoff = maxIso(hiddenBefore, kbHidden.before);
+
+    const photos = useMemo(() => {
+        const map = new Map();
+        session.forEach(e => map.set(e.id, e));
+        Object.values(details).forEach(e => { if (!map.has(e.id)) map.set(e.id, e); });
+        const fav = new Set(favIds);
+        return [...map.values()]
+            .filter(e => !(hiddenSet.has(e.kbId) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
+            .map(e => ({ ...e, ...(overlay[e.id] || {}), favorite: fav.has(e.id) }))
+            .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+
+    const usedBytes = useMemo(() => photos.reduce((s, p) => s + (Number(p.meta?.fileSize) || 0), 0), [photos]);
+
+    const addPhotos = useCallback(entries => {
+        setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
+    }, []);
+
+    const toggleFavorite = useCallback(id => {
+        setFavIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+    }, [setFavIds]);
+
+    const updateEntry = useCallback((id, patch) => {
+        setOverlay(prev => compactOverlay({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }, hiddenSet));
+    }, [setOverlay, hiddenSet]);
+
+    const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
+        if (!me?.id) throw new Error('Benutzer konnte nicht ermittelt werden.');
+        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
+            mimeType: 'application/json',
+            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
+        });
+    }, [me]);
+
+    const hide = useCallback(async kbIds => {
+        if (!kbIds.length) return;
+        setHiddenIds(prev => [...new Set([...prev, ...kbIds])]);
+        setOverlay(prev => compactOverlay(prev, new Set(kbIds)));
+        try {
+            await writeHideMarker({ ids: kbIds });
+        } catch (e) {
+            toast.error('Ausblenden nur in diesem Browser gespeichert', { description: e?.message });
+        }
+    }, [setHiddenIds, setOverlay, writeHideMarker]);
+
+    const resetAll = useCallback(async () => {
+        const now = new Date().toISOString();
+        setHiddenBefore(now);
+        try {
+            await writeHideMarker({ before: now });
+            toast.success('Galerie für dich zurückgesetzt');
+        } catch (e) {
+            toast.error('Zurücksetzen nur in diesem Browser gespeichert', { description: e?.message });
+        }
+    }, [setHiddenBefore, writeHideMarker]);
+
+    const ensureMore = useCallback((count = 24) => {
+        const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
+        if (next.length) hydrate(next, 4);
+    }, [candidates, hydrate]);
+
+    return {
+        me, spaceId, photos, loading, backgroundDone, error, usedBytes,
+        addPhotos, toggleFavorite, updateEntry, hide, resetAll, ensureMore,
+    };
+}
