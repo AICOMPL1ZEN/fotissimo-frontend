@@ -4,6 +4,21 @@ import * as LabelPrimitive from "@radix-ui/react-label";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import { X, Check } from "lucide-react";
 
+export function cn(...args) {
+  const out = [];
+  const walk = (v) => {
+    if (!v) return;
+    if (typeof v === 'string' || typeof v === 'number') out.push(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (typeof v === 'object') {
+      for (const k in v) if (v[k]) out.push(k);
+    }
+  };
+  args.forEach(walk);
+  return out.join(' ');
+}
+
+
 const cx = (...c) => c.filter(Boolean).join(" ");
 
 /* ---------- Button ---------- */
