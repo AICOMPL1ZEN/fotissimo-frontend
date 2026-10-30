@@ -1,6 +1,6 @@
 // Platzhalter fuer die Plattform-API der Ursprungsplattform.
-// Macht den Build lauffaehig, speichert aber NICHTS.
-// Wird durch einen Adapter auf fotissimo-api ersetzt.
+// store.get liefert synchron den Default (wie persist.js es erwartet).
+// store.set und alle anderen Methoden schlagen ehrlich fehl: es wird NICHTS gespeichert.
 const warned = new Set();
 
 function notConnected(name) {
@@ -13,22 +13,27 @@ function notConnected(name) {
   };
 }
 
-function stub(prefix) {
-  return new Proxy(
-    {},
-    {
-      get: (_, prop) =>
-        typeof prop === "string" && prop !== "then"
-          ? notConnected(`${prefix}.${prop}`)
-          : undefined,
-    }
-  );
-}
+const storeBase = {
+  get: (_key, fallback) => fallback,
+  set: notConnected("store.set"),
+};
 
-export const store = stub("store");
-export const kb = stub("kb");
+export const store = new Proxy(storeBase, {
+  get: (target, prop) => {
+    if (prop in target) return target[prop];
+    return typeof prop === "string" && prop !== "then" ? notConnected(`store.${prop}`) : undefined;
+  },
+});
 
-// Als Funktion und als Promise nutzbar: ready() und await ready
+export const kb = new Proxy(
+  {},
+  {
+    get: (_, prop) =>
+      typeof prop === "string" && prop !== "then" ? notConnected(`kb.${prop}`) : undefined,
+  }
+);
+
+// Als Funktion und als Promise nutzbar: ready() und ready.then(...)
 export const ready = Object.assign(() => Promise.resolve(), {
   then: (res, rej) => Promise.resolve().then(res, rej),
 });
