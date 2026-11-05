@@ -37,3 +37,14 @@ export const kb = new Proxy(
 export const ready = Object.assign(() => Promise.resolve(), {
   then: (res, rej) => Promise.resolve().then(res, rej),
 });
+// Platzhalter: Space-ID der Ursprungsplattform, lokal fest.
+export const getSpaceId = () => "local";
+
+// Platzhalter: KI-Analyse nicht angebunden (analyze.js ruft ai.vision auf).
+export const ai = new Proxy(
+  {},
+  {
+    get: (_, prop) =>
+      typeof prop === "string" && prop !== "then" ? notConnected(`ai.${prop}`) : undefined,
+  }
+);
