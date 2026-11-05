@@ -197,3 +197,4 @@ export const DialogDescription = React.forwardRef(function DialogDescription({ c
     />
   );
 });
+export * from './extra.jsx';
