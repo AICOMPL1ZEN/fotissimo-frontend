@@ -38,7 +38,7 @@ export const ready = Object.assign(() => Promise.resolve(), {
   then: (res, rej) => Promise.resolve().then(res, rej),
 });
 // Platzhalter: Space-ID der Ursprungsplattform, lokal fest.
-export const getSpaceId = () => "local";
+export const getSpaceId = () => Promise.resolve("local");
 
 // Platzhalter: KI-Analyse nicht angebunden (analyze.js ruft ai.vision auf).
 export const ai = new Proxy(
