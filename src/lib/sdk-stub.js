@@ -48,3 +48,11 @@ export const ai = new Proxy(
       typeof prop === "string" && prop !== "then" ? notConnected(`ai.${prop}`) : undefined,
   }
 );
+// Platzhalter: Nutzeridentität der Ursprungsplattform. Keine echte Anmeldung.
+export const user = new Proxy(
+  {},
+  {
+    get: (_, prop) =>
+      typeof prop === "string" && prop !== "then" ? notConnected(`user.${prop}`) : undefined,
+  }
+);
