@@ -1,4 +1,4 @@
-import { ai } from '@nuwacom/sdk';
+import { ai } from './ai-client.js';
 
 const PROMPT = `Analysiere dieses Bild für eine Fotogalerie. Antworte ausschließlich mit JSON in der Form {"tags": [], "caption": "", "text": ""}.
 - tags: bis zu 12 kurze deutsche Schlagwörter (Motiv, Art des Ortes, Objekte, Stimmung, Farben).
