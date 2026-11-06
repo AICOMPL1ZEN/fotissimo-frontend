@@ -1,7 +1,7 @@
 // Platzhalter fuer die Plattform-API der Ursprungsplattform.
 // store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen (z. B. darkMode, Banner).
-// kb.save und alle Schreib-Endpunkte fuer Medien schlagen weiterhin ehrlich fehl,
-// bis fotissimo-api angebunden ist.
+// kb.save haelt Eintraege im Testmodus nur flüchtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
+// bis fotissimo-api + S3 angebunden sind.
 
 const STORAGE_PREFIX = "fotissimo:";
 const warned = new Set();
@@ -30,15 +30,29 @@ function placeholder(name, value) {
 function guardedProxy(prefix, overrides = {}) {
   return new Proxy(overrides, {
     get: (target, prop) => {
-      if (typeof prop !== "string" || prop === "then") return undefined;
-      if (prop in target) return target[prop];
+      // Verhindert Endlosschleifen bei await / Promise-Auflösung und React-Symbol-Prüfungen
+      if (typeof prop !== "string" || prop === "then" || prop === "toJSON") {
+        return undefined;
+      }
+      if (prop in target) {
+        return target[prop];
+      }
       return notConnected(`${prefix}.${prop}`);
     },
   });
 }
 
+function hasLocalStorage() {
+  try {
+    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  } catch {
+    return false;
+  }
+}
+
 const storeBase = {
-  get: (key, fallback) => {
+  get: (key, fallback = null) => {
+    if (!hasLocalStorage()) return fallback;
     try {
       const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
       return raw !== null ? JSON.parse(raw) : fallback;
@@ -47,6 +61,7 @@ const storeBase = {
     }
   },
   set: (key, value) => {
+    if (!hasLocalStorage()) return Promise.resolve(false);
     try {
       window.localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
       return Promise.resolve(true);
@@ -54,29 +69,50 @@ const storeBase = {
       return Promise.reject(err);
     }
   },
+  remove: (key) => {
+    if (!hasLocalStorage()) return Promise.resolve(false);
+    try {
+      window.localStorage.removeItem(STORAGE_PREFIX + key);
+      return Promise.resolve(true);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
 };
 
-export const store = new Proxy(storeBase, {
-  get: (target, prop) => {
-    if (prop in target) return target[prop];
-    return typeof prop === "string" && prop !== "then" ? notConnected(`store.${prop}`) : undefined;
-  },
-});
+export const store = guardedProxy("store", storeBase);
 
-// TESTMODUS: kb.save speichert NICHTS. Es gibt nur eine lokale ID zurueck,
-// damit der Upload-Dialog durchlaeuft. Entfernen, sobald fotissimo-api + S3 stehen.
+// TESTMODUS: Flüchtiger In-Memory-Speicher fuer den Upload-Dialog (ueberlebt keinen Seiten-Reload,
+// verhindert aber QuotaExceededError im localStorage bei grossen Dateien).
 let saveCounter = 0;
+const sessionKbItems = [];
 
 export const kb = guardedProxy("kb", {
-  search: placeholder("kb.search", { data: [], hasMore: false, nextCursor: null }),
-  save: () => {
-    warnOnce('[Fotissimo] "kb.save" speichert im Stub nichts (Testmodus, kein Server).');
-    saveCounter += 1;
-    return Promise.resolve({ id: `local-${Date.now().toString(36)}-${saveCounter}` });
+  search: () => {
+    warnOnce('[Fotissimo] "kb.search" liest im Stub nur aus dem flüchtigen Sitzungs-Speicher (kein Backend).');
+    return Promise.resolve({
+      data: [...sessionKbItems],
+      hasMore: false,
+      nextCursor: null,
+    });
   },
-});
-
-  search: placeholder("kb.search", { data: [], hasMore: false, nextCursor: null }),
+  save: (item = {}) => {
+    warnOnce('[Fotissimo] "kb.save" speichert im Stub nur flüchtig im Browser-RAM (Testmodus, kein Server).');
+    saveCounter += 1;
+    const savedRecord = {
+      ...item,
+      id: item.id || `local-${Date.now().toString(36)}-${saveCounter}`,
+      createdAt: new Date().toISOString(),
+    };
+    sessionKbItems.unshift(savedRecord);
+    return Promise.resolve(savedRecord);
+  },
+  delete: (id) => {
+    warnOnce('[Fotissimo] "kb.delete" loescht im Stub nur aus dem flüchtigen Sitzungs-Speicher.');
+    const index = sessionKbItems.findIndex((entry) => entry.id === id);
+    if (index !== -1) sessionKbItems.splice(index, 1);
+    return Promise.resolve({ ok: true, id });
+  },
 });
 
 export const user = guardedProxy("user", {
