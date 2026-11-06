@@ -137,7 +137,7 @@ export default function App() {
     async function downloadSelection() {
         const list = [...selected].map(id => byId.get(id)).filter(Boolean);
         const n = await downloadMany(list);
-        if (n < list.length) toast.info(`${n} von ${list.length} heruntergeladen`, { description: 'Direkt möglich sind bis zu 5 Uploads aus dieser Sitzung. Ältere Originale öffnest du im Wissensspeicher.' });
+        if (n < list.length) toast.info(`${n} von ${list.length} heruntergeladen`, { description: 'Direkt möglich sind bis zu 5 Uploads aus dieser Sitzung. Ältere Originale lädst du über die Einzelansicht herunter.' });
     }
 
     const viewerItems = viewer ? viewer.ids.map(id => byId.get(id)).filter(Boolean) : [];
@@ -150,7 +150,7 @@ export default function App() {
         <div className="py-20 text-center max-w-md mx-auto space-y-4">
             <p className="text-sm text-muted-foreground leading-relaxed">
                 {searching ? `Keine Treffer für „${query}“.` : page === 'favorites' ? 'Noch keine Favoriten. Markiere Fotos mit dem Stern.'
-                    : page === 'videos' ? 'Noch keine Videos.' : 'Noch keine Fotos. Dein erster Upload ist danach für alle Mitglieder dieses Workspaces sichtbar.'}
+                    : page === 'videos' ? 'Noch keine Videos.' : 'Noch keine Fotos. Dein erster Upload ist danach für alle berechtigten Teammitglieder sichtbar.'}
             </p>
             {!searching && page !== 'favorites' && <Button onClick={() => setUploadOpen(true)}><Upload className="w-4 h-4 mr-2" />Hochladen</Button>}
         </div>
@@ -168,7 +168,7 @@ export default function App() {
                         <div className="flex items-start gap-3 rounded-md bg-muted p-4 border-l-[3px] border-primary">
                             <ShieldCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden />
                             <p className="flex-1 text-sm text-foreground">
-                                <span className="font-bold">Datenschutz: </span>Uploads sind für alle Mitglieder dieses Workspaces sichtbar. Angezeigt werden nur Vornamen, es gibt keine Gesichtserkennung, und die KI benennt keine Personen.
+                                <span className="font-bold">Datenschutz: </span>Uploads sind für alle berechtigten Teammitglieder sichtbar. Angezeigt werden nur Vornamen, es gibt keine Gesichtserkennung, und die KI benennt keine Personen.
                             </p>
                             <Button size="sm" variant="secondary" onClick={() => setPrivacyAck(true)}>Verstanden</Button>
                         </div>
@@ -205,7 +205,7 @@ export default function App() {
                         <Alert variant="destructive">
                             <AlertTitle>Die Galerie konnte gerade nicht geladen werden</AlertTitle>
                             <AlertDescription className="space-y-3">
-                                <p>Bitte öffne Fotissimo innerhalb deines nuwacom-Workspaces und versuche es erneut.</p>
+                                <p>Bitte prüfe deine Verbindung zum Fotissimo-Server und versuche es erneut.</p>
                                 <Button size="sm" variant="outline" onClick={() => location.reload()}>Erneut versuchen</Button>
                                 <p className="text-xs opacity-70">Technischer Hinweis: {lib.error.code || lib.error.message || String(lib.error)}</p>
                             </AlertDescription>
