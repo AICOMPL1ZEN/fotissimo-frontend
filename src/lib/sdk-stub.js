@@ -1,10 +1,9 @@
 // Platzhalter fuer die Plattform-API der Ursprungsplattform.
-// store.get liefert synchron den Default (wie persist.js es erwartet).
-// store.set und alle nicht ausdruecklich definierten Methoden schlagen ehrlich fehl:
-// es wird NICHTS gespeichert.
-// Ausnahme (Zwischenstufe): user.me() liefert eine Gast-Identitaet ohne Rechte und
-// kb.search() liefert eine leere Liste, damit die Oberflaeche ohne Backend pruefbar ist.
+// store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen (z. B. darkMode, Banner).
+// kb.save und alle Schreib-Endpunkte fuer Medien schlagen weiterhin ehrlich fehl,
+// bis fotissimo-api angebunden ist.
 
+const STORAGE_PREFIX = "fotissimo:";
 const warned = new Set();
 
 function warnOnce(message) {
@@ -39,8 +38,22 @@ function guardedProxy(prefix, overrides = {}) {
 }
 
 const storeBase = {
-  get: (_key, fallback) => fallback,
-  set: notConnected("store.set"),
+  get: (key, fallback) => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
+      return raw !== null ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  },
+  set: (key, value) => {
+    try {
+      window.localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
+      return Promise.resolve(true);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
 };
 
 export const store = new Proxy(storeBase, {
