@@ -63,7 +63,19 @@ export const store = new Proxy(storeBase, {
   },
 });
 
+// TESTMODUS: kb.save speichert NICHTS. Es gibt nur eine lokale ID zurueck,
+// damit der Upload-Dialog durchlaeuft. Entfernen, sobald fotissimo-api + S3 stehen.
+let saveCounter = 0;
+
 export const kb = guardedProxy("kb", {
+  search: placeholder("kb.search", { data: [], hasMore: false, nextCursor: null }),
+  save: () => {
+    warnOnce('[Fotissimo] "kb.save" speichert im Stub nichts (Testmodus, kein Server).');
+    saveCounter += 1;
+    return Promise.resolve({ id: `local-${Date.now().toString(36)}-${saveCounter}` });
+  },
+});
+
   search: placeholder("kb.search", { data: [], hasMore: false, nextCursor: null }),
 });
 
