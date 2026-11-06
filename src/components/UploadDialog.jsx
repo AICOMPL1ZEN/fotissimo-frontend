@@ -78,11 +78,12 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
         if (done.length) {
             onUploaded(done);
             toast.success(`${done.length} ${done.length === 1 ? 'Element' : 'Elemente'} hochgeladen`);
-        }
+               }
         if (done.length === files.length) {
-            setFiles([]); setStatus({}); setPlace(''); setPeople('');
+            setFiles([]); setStatus({}); setPlace(''); setPeople(''); setConsent(false);
             onOpenChange(false);
         }
+
     }
 
     return (
