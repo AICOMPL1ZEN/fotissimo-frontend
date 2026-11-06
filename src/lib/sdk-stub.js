@@ -21,7 +21,6 @@ function notConnected(name) {
   };
 }
 
-// Bewusst vorgegebene Antwort, keine echte Funktion.
 function placeholder(name, value) {
   return () => {
     warnOnce(`[Fotissimo] "${name}" liefert im Stub eine feste Platzhalter-Antwort (kein Backend).`);
@@ -66,10 +65,8 @@ export const user = guardedProxy("user", {
 
 export const ai = guardedProxy("ai");
 
-// Als Funktion und als Promise nutzbar: ready() und ready.then(...)
 export const ready = Object.assign(() => Promise.resolve(), {
   then: (res, rej) => Promise.resolve().then(res, rej),
 });
 
-// Platzhalter: Space-ID der Ursprungsplattform, lokal fest.
 export const getSpaceId = () => Promise.resolve("local");
