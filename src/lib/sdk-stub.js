@@ -1,10 +1,26 @@
-// Platzhalter fuer die Plattform-API der Ursprungsplattform.
-// store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen (z. B. darkMode, Banner).
-// kb.save / kb.get / kb.search halten Eintraege im Testmodus nur fluechtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
-// bis fotissimo-api + S3 angebunden sind.
+// Hybride Plattform-SDK-Bruecke fuer Fotissimo (Produktion + Fallback).
+// - user.* spricht live mit fotissimo-api (https://api.fotissimo.compl1zen.de) inkl. HttpOnly-Session-Cookie.
+// - store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen.
+// - kb.save / kb.get / kb.search halten Eintraege vorerst im RAM-Fallback, bis die Mediathek-Endpunkte aktiv sind.
 
 const STORAGE_PREFIX = "fotissimo:";
 const warned = new Set();
+
+const DEFAULT_API_BASE =
+  (typeof import.meta !== "undefined" &&
+    import.meta.env &&
+    import.meta.env.VITE_API_BASE_URL) ||
+  "https://api.fotissimo.compl1zen.de";
+
+export const API_BASE_URL = String(DEFAULT_API_BASE).replace(/\/+$/, "");
+
+const GUEST_USER = {
+  id: null,
+  name: "Gastmodus (nicht angemeldet)",
+  email: "",
+  role: "guest",
+  authenticated: false,
+};
 
 function warnOnce(message) {
   if (!warned.has(message)) {
@@ -20,13 +36,6 @@ function notConnected(name) {
   };
 }
 
-function placeholder(name, value) {
-  return () => {
-    warnOnce(`[Fotissimo] "${name}" liefert im Stub eine feste Platzhalter-Antwort (kein Backend).`);
-    return Promise.resolve(value);
-  };
-}
-
 function guardedProxy(prefix, overrides = {}) {
   return new Proxy(overrides, {
     get: (target, prop) => {
@@ -39,6 +48,40 @@ function guardedProxy(prefix, overrides = {}) {
       return notConnected(`${prefix}.${prop}`);
     },
   });
+}
+
+async function apiRequest(path, { method = "GET", body } = {}) {
+  const headers = { Accept: "application/json" };
+  const init = {
+    method,
+    headers,
+    credentials: "include",
+  };
+
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, init);
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const err = new Error(
+      (payload && (payload.error || payload.message)) ||
+        `API-Fehler ${response.status} bei ${path}`
+    );
+    err.status = response.status;
+    err.payload = payload;
+    throw err;
+  }
+
+  return payload;
 }
 
 function hasLocalStorage() {
@@ -86,7 +129,7 @@ const sessionKbItems = [];
 
 export const kb = guardedProxy("kb", {
   search: () => {
-    warnOnce('[Fotissimo] "kb.search" liest im Stub nur aus dem fluechtigen Sitzungs-Speicher (kein Backend).');
+    warnOnce('[Fotissimo] "kb.search" liest im Stub noch aus dem fluechtigen Sitzungs-Speicher (Mediathek-API folgt).');
     return Promise.resolve({
       data: [...sessionKbItems],
       hasMore: false,
@@ -101,7 +144,7 @@ export const kb = guardedProxy("kb", {
     return Promise.resolve(found);
   },
   save: (nameOrItem, content, options = {}) => {
-    warnOnce('[Fotissimo] "kb.save" speichert im Stub nur fluechtig im Browser-RAM (Testmodus, kein Server).');
+    warnOnce('[Fotissimo] "kb.save" speichert im Stub noch fluechtig im Browser-RAM.');
     saveCounter += 1;
     const now = new Date().toISOString();
     const isObjectArg =
@@ -153,12 +196,52 @@ export const kb = guardedProxy("kb", {
 });
 
 export const user = guardedProxy("user", {
-  me: placeholder("user.me", {
-    id: null,
-    name: "Gastmodus (lokal)",
-    email: "",
-    role: "guest",
-  }),
+  me: async () => {
+    try {
+      const data = await apiRequest("/auth/me", { method: "GET" });
+      const u = (data && data.user) || data;
+      if (u && (u.id || u.email)) {
+        return {
+          id: u.id,
+          name: u.displayName || u.display_name || u.name || u.email.split("@")[0],
+          email: u.email,
+          role: u.role || "user",
+          authenticated: true,
+        };
+      }
+      return { ...GUEST_USER };
+    } catch (err) {
+      if (err && err.status === 401) {
+        return { ...GUEST_USER };
+      }
+      console.warn("[Fotissimo] /auth/me nicht erreichbar, nutze Gastmodus:", err);
+      return { ...GUEST_USER };
+    }
+  },
+  register: ({ email, displayName }) =>
+    apiRequest("/auth/register", {
+      method: "POST",
+      body: { email, displayName },
+    }),
+  confirm: ({ token }) =>
+    apiRequest("/auth/confirm", {
+      method: "POST",
+      body: { token },
+    }),
+  requestLogin: ({ email }) =>
+    apiRequest("/auth/login/request", {
+      method: "POST",
+      body: { email },
+    }),
+  verifyLogin: ({ tokenOrCode, email }) =>
+    apiRequest("/auth/login/verify", {
+      method: "POST",
+      body: { token: tokenOrCode, code: tokenOrCode, email },
+    }),
+  logout: () =>
+    apiRequest("/auth/logout", {
+      method: "POST",
+    }),
 });
 
 export const ai = guardedProxy("ai");
