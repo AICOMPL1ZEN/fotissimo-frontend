@@ -1,6 +1,6 @@
 // Platzhalter fuer die Plattform-API der Ursprungsplattform.
 // store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen (z. B. darkMode, Banner).
-// kb.save haelt Eintraege im Testmodus nur flüchtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
+// kb.save haelt Eintraege im Testmodus nur fluechtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
 // bis fotissimo-api + S3 angebunden sind.
 
 const STORAGE_PREFIX = "fotissimo:";
@@ -30,7 +30,6 @@ function placeholder(name, value) {
 function guardedProxy(prefix, overrides = {}) {
   return new Proxy(overrides, {
     get: (target, prop) => {
-      // Verhindert Endlosschleifen bei await / Promise-Auflösung und React-Symbol-Prüfungen
       if (typeof prop !== "string" || prop === "then" || prop === "toJSON") {
         return undefined;
       }
@@ -52,12 +51,12 @@ function hasLocalStorage() {
 
 const storeBase = {
   get: (key, fallback = null) => {
-    if (!hasLocalStorage()) return fallback;
+    if (!hasLocalStorage()) return Promise.resolve(fallback);
     try {
       const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
-      return raw !== null ? JSON.parse(raw) : fallback;
+      return Promise.resolve(raw !== null ? JSON.parse(raw) : fallback);
     } catch {
-      return fallback;
+      return Promise.resolve(fallback);
     }
   },
   set: (key, value) => {
@@ -82,33 +81,52 @@ const storeBase = {
 
 export const store = guardedProxy("store", storeBase);
 
-// TESTMODUS: Flüchtiger In-Memory-Speicher fuer den Upload-Dialog (ueberlebt keinen Seiten-Reload,
-// verhindert aber QuotaExceededError im localStorage bei grossen Dateien).
 let saveCounter = 0;
 const sessionKbItems = [];
 
 export const kb = guardedProxy("kb", {
   search: () => {
-    warnOnce('[Fotissimo] "kb.search" liest im Stub nur aus dem flüchtigen Sitzungs-Speicher (kein Backend).');
+    warnOnce('[Fotissimo] "kb.search" liest im Stub nur aus dem fluechtigen Sitzungs-Speicher (kein Backend).');
     return Promise.resolve({
       data: [...sessionKbItems],
       hasMore: false,
       nextCursor: null,
     });
   },
-  save: (item = {}) => {
-    warnOnce('[Fotissimo] "kb.save" speichert im Stub nur flüchtig im Browser-RAM (Testmodus, kein Server).');
+  save: (nameOrItem, content, options = {}) => {
+    warnOnce('[Fotissimo] "kb.save" speichert im Stub nur fluechtig im Browser-RAM (Testmodus, kein Server).');
     saveCounter += 1;
-    const savedRecord = {
-      ...item,
-      id: item.id || `local-${Date.now().toString(36)}-${saveCounter}`,
-      createdAt: new Date().toISOString(),
-    };
-    sessionKbItems.unshift(savedRecord);
+    const isObjectArg =
+      typeof nameOrItem === "object" &&
+      nameOrItem !== null &&
+      content === undefined;
+
+    const savedRecord = isObjectArg
+      ? {
+          ...nameOrItem,
+          id: nameOrItem.id || `local-${Date.now().toString(36)}-${saveCounter}`,
+          createdAt: new Date().toISOString(),
+        }
+      : {
+          id: options.id || `local-${Date.now().toString(36)}-${saveCounter}`,
+          name: String(nameOrItem || `file-${saveCounter}`),
+          mimeType: options.mimeType || (content && content.type) || "application/octet-stream",
+          metadata: options.metadata || {},
+          size: (content && content.size) || 0,
+          createdAt: new Date().toISOString(),
+        };
+
+    const existingIndex = sessionKbItems.findIndex((entry) => entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hidden-"));
+    if (existingIndex !== -1) {
+      sessionKbItems[existingIndex] = savedRecord;
+    } else {
+      sessionKbItems.unshift(savedRecord);
+    }
+
     return Promise.resolve(savedRecord);
   },
   delete: (id) => {
-    warnOnce('[Fotissimo] "kb.delete" loescht im Stub nur aus dem flüchtigen Sitzungs-Speicher.');
+    warnOnce('[Fotissimo] "kb.delete" loescht im Stub nur aus dem fluechtigen Sitzungs-Speicher.');
     const index = sessionKbItems.findIndex((entry) => entry.id === id);
     if (index !== -1) sessionKbItems.splice(index, 1);
     return Promise.resolve({ ok: true, id });
