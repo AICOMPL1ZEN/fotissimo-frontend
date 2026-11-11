@@ -22,7 +22,7 @@ const keepStored = (stored, current) => (stored === undefined ? current : stored
 
 // Reads only after `ready`, merges stored + in-memory state and never writes on mount.
 export function usePersisted(key, initial, merge = keepStored) {
-    const [value, setValue] = useState(() => store.get(key, initial));
+    const [value, setValue] = useState(() => merge(store.get(key, undefined), initial));
     const [loaded, setLoaded] = useState(false);
     const skipFirst = useRef(true);
 
