@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Alert, AlertTitle, AlertDescription, Button, Skeleton } from '@shadcn/ui';
 import { toast } from 'sonner';
-import { ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, EyeOff, Upload } from 'lucide-react';
+import { ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, EyeOff, Upload, User, LogIn, LogOut, Mail, KeyRound } from 'lucide-react';
 import TopBar from '@/components/TopBar.jsx';
 import Sidebar from '@/components/Sidebar.jsx';
 import PhotoGrid from '@/components/PhotoGrid.jsx';
@@ -22,6 +22,7 @@ import { buildIndex, searchEntries } from '@/lib/search.js';
 import { analyzeImage } from '@/lib/analyze.js';
 import { downloadMany } from '@/lib/download.js';
 import { CLOUD_TOTAL_GB, FIELD_LABELS } from '@/data/sample.js';
+import { user as authSdk } from '@/lib/sdk-stub.js';
 
 const mergeById = (s, c) => (Array.isArray(s) ? [...s, ...c.filter(a => !s.some(x => x.id === a.id))] : c);
 const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
@@ -56,8 +57,82 @@ export default function App() {
     const [analyzing, setAnalyzing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
 
+    // Auth-Modal State (Passwortlos via E-Mail-Code & Registrierung)
+    const [authOpen, setAuthOpen] = useState(false);
+    const [authMode, setAuthMode] = useState('login'); // 'login' | 'verify' | 'register' | 'confirm'
+    const [authEmail, setAuthEmail] = useState('');
+    const [authName, setAuthName] = useState('');
+    const [authCode, setAuthCode] = useState('');
+    const [authBusy, setAuthBusy] = useState(false);
+
     useEffect(() => onStoreError(setStoreError), []);
     useEffect(() => { setSelected(new Set()); setMenuOpen(false); }, [page]);
+
+    // Automatische Verarbeitung von Bestaetigungs-/Login-Tokens aus E-Mail-Links (?confirm=... oder ?token=...)
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const confirmToken = params.get('confirm') || params.get('confirmToken');
+        const loginToken = params.get('token') || params.get('loginToken');
+        if (!confirmToken && !loginToken) return;
+
+        (async () => {
+            try {
+                if (confirmToken) {
+                    await authSdk.confirm({ token: confirmToken });
+                    toast.success('E-Mail-Adresse bestätigt! Du bist jetzt angemeldet.');
+                } else if (loginToken) {
+                    await authSdk.verifyLogin({ tokenOrCode: loginToken });
+                    toast.success('Erfolgreich angemeldet!');
+                }
+                window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+                setTimeout(() => window.location.reload(), 600);
+            } catch (err) {
+                toast.error('Link ungültig oder abgelaufen', { description: err?.message });
+            }
+        })();
+    }, []);
+
+    const isAuthenticated = Boolean(lib.me && (lib.me.authenticated || (lib.me.id && lib.me.role !== 'guest')));
+
+    async function handleAuthSubmit(e) {
+        e.preventDefault();
+        setAuthBusy(true);
+        try {
+            if (authMode === 'login') {
+                await authSdk.requestLogin({ email: authEmail.trim() });
+                toast.success('Anmeldecode gesendet', { description: `Bitte prüfe das Postfach von ${authEmail.trim()}.` });
+                setAuthMode('verify');
+            } else if (authMode === 'verify') {
+                await authSdk.verifyLogin({ email: authEmail.trim(), tokenOrCode: authCode.trim() });
+                toast.success('Erfolgreich angemeldet!');
+                setAuthOpen(false);
+                window.location.reload();
+            } else if (authMode === 'register') {
+                await authSdk.register({ email: authEmail.trim(), displayName: authName.trim() });
+                toast.success('Registrierung gestartet', { description: 'Bitte gib den Bestätigungs-Token aus der E-Mail ein oder klicke auf den Link.' });
+                setAuthMode('confirm');
+            } else if (authMode === 'confirm') {
+                await authSdk.confirm({ token: authCode.trim() });
+                toast.success('Konto aktiviert & angemeldet!');
+                setAuthOpen(false);
+                window.location.reload();
+            }
+        } catch (err) {
+            toast.error('Anmeldung fehlgeschlagen', { description: err?.message || 'Bitte Eingaben prüfen.' });
+        } finally {
+            setAuthBusy(false);
+        }
+    }
+
+    async function handleLogout() {
+        try {
+            await authSdk.logout();
+            toast.success('Abgemeldet');
+            window.location.reload();
+        } catch (err) {
+            toast.error('Abmelden fehlgeschlagen', { description: err?.message });
+        }
+    }
 
     const byId = useMemo(() => new Map(lib.photos.map(p => [p.id, p])), [lib.photos]);
     const index = useMemo(() => buildIndex(lib.photos), [lib.photos]);
@@ -164,6 +239,38 @@ export default function App() {
             <div className="md:flex">
                 <Sidebar page={page} usedBytes={lib.usedBytes} totalGb={CLOUD_TOTAL_GB} menuOpen={menuOpen} onMenuOpenChange={setMenuOpen} />
                 <main className="flex-1 min-w-0 px-4 md:px-6 py-6 space-y-5">
+                    {/* Account- & Session-Statusleiste */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3.5 py-2 text-xs">
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                            <User className="w-4 h-4 text-primary shrink-0" />
+                            {isAuthenticated ? (
+                                <span>
+                                    Angemeldet als <strong className="text-foreground">{lib.me?.name}</strong> ({lib.me?.email})
+                                </span>
+                            ) : (
+                                <span>
+                                    <strong className="text-foreground">Gastmodus</strong> · Melde dich an, um mit deinem Fotissimo-Konto zu arbeiten.
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {isAuthenticated ? (
+                                <Button size="sm" variant="outline" onClick={handleLogout}>
+                                    <LogOut className="w-3.5 h-3.5 mr-1.5" />Abmelden
+                                </Button>
+                            ) : (
+                                <>
+                                    <Button size="sm" variant="outline" onClick={() => { setAuthMode('register'); setAuthCode(''); setAuthOpen(true); }}>
+                                        Registrieren
+                                    </Button>
+                                    <Button size="sm" onClick={() => { setAuthMode('login'); setAuthCode(''); setAuthOpen(true); }}>
+                                        <LogIn className="w-3.5 h-3.5 mr-1.5" />Anmelden
+                                    </Button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+
                     {privacyLoaded && !privacyAck && (
                         <div className="flex items-start gap-3 rounded-md bg-muted p-4 border-l-[3px] border-primary">
                             <ShieldCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden />
@@ -245,6 +352,101 @@ export default function App() {
                 <Logo className="h-6" alt="" />
                 <span>Fotissimo · AI COMPL1ZEN UG</span>
             </footer>
+
+            {/* Passwortlos-Login & Registrierungs-Modal */}
+            {authOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setAuthOpen(false)}>
+                    <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl space-y-4" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between">
+                            <h2 className="text-lg font-bold text-foreground">
+                                {authMode === 'login' && 'Bei Fotissimo anmelden'}
+                                {authMode === 'verify' && 'Anmeldecode eingeben'}
+                                {authMode === 'register' && 'Neues Konto registrieren'}
+                                {authMode === 'confirm' && 'Registrierung bestätigen'}
+                            </h2>
+                            <button type="button" onClick={() => setAuthOpen(false)} className="text-muted-foreground hover:text-foreground" aria-label="Schließen">
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleAuthSubmit} className="space-y-4">
+                            {(authMode === 'login' || authMode === 'register') && (
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
+                                    <div className="relative">
+                                        <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                                        <input
+                                            type="email"
+                                            required
+                                            value={authEmail}
+                                            onChange={e => setAuthEmail(e.target.value)}
+                                            placeholder="name@firma.de"
+                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {authMode === 'register' && (
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-semibold text-foreground">Vorname / Anzeigename</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={authName}
+                                        onChange={e => setAuthName(e.target.value)}
+                                        placeholder="z. B. Boris"
+                                        className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                    />
+                                </div>
+                            )}
+
+                            {(authMode === 'verify' || authMode === 'confirm') && (
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-semibold text-foreground">
+                                        {authMode === 'verify' ? 'Code oder Token aus deiner E-Mail' : 'Bestätigungs-Token aus deiner E-Mail'}
+                                    </label>
+                                    <div className="relative">
+                                        <KeyRound className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                                        <input
+                                            type="text"
+                                            required
+                                            value={authCode}
+                                            onChange={e => setAuthCode(e.target.value)}
+                                            placeholder="Code hier einfügen"
+                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2 pt-2">
+                                <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Abbrechen</Button>
+                                <Button type="submit" disabled={authBusy}>
+                                    {authBusy ? 'Bitte warten…' : authMode === 'login' ? 'Code anfordern' : authMode === 'register' ? 'Registrieren' : 'Bestätigen'}
+                                </Button>
+                            </div>
+                        </form>
+
+                        <div className="border-t border-border pt-3 flex items-center justify-between text-xs text-muted-foreground">
+                            {authMode === 'login' ? (
+                                <>
+                                    <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('register')}>
+                                        Noch kein Konto? Registrieren
+                                    </button>
+                                    <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('verify')}>
+                                        Code bereits erhalten?
+                                    </button>
+                                </>
+                            ) : (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
+                                    Zurück zur Anmeldung
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {viewer && viewerItems.length > 0 && (
                 <Lightbox items={viewerItems} index={viewer.index} onIndex={i => setViewer(v => ({ ...v, index: i }))} onClose={() => setViewer(null)}
