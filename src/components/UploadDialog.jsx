@@ -64,8 +64,13 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                 const prep = await prepare(file);
                 mark(i, { state: 'work', text: 'KI-Analyse …' });
                 let aiResult = null;
-                try { aiResult = await analyzeImage(prep.thumb); } catch (e) {
-                    toast.warning(`KI-Analyse für „${file.name}“ übersprungen`, { description: e?.message });
+                try {
+                    aiResult = await analyzeImage(prep.thumb);
+                } catch (e) {
+                    const msg = e?.message || '';
+                    if (!msg.includes('nicht angebunden')) {
+                        toast.warning(`KI-Analyse für „${file.name}“ übersprungen`, { description: msg });
+                    }
                 }
                 mark(i, { state: 'work', text: 'Speichern …' });
                 done.push(await persist(file, { ...prep, ai: aiResult, title: baseName(file.name), place: place.trim(), people: names }, me, spaceId));
@@ -78,12 +83,11 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
         if (done.length) {
             onUploaded(done);
             toast.success(`${done.length} ${done.length === 1 ? 'Element' : 'Elemente'} hochgeladen`);
-               }
+        }
         if (done.length === files.length) {
             setFiles([]); setStatus({}); setPlace(''); setPeople(''); setConsent(false);
             onOpenChange(false);
         }
-
     }
 
     return (
@@ -93,7 +97,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                     <DialogTitle>Fotos und Videos hochladen</DialogTitle>
                     <DialogDescription>
                         JPEG, PNG, WebP, GIF sowie MP4, WebM, MOV · max. 25 MB · Videos bis 120 Sekunden.
-                        Uploads sind für alle Mitglieder dieses Workspaces sichtbar.
+                        Uploads sind für berechtigte Mitglieder in Fotissimo sichtbar.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
@@ -133,7 +137,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                     <div className="flex items-start gap-2 rounded-md bg-muted p-3">
                         <Checkbox id="up-consent" checked={consent} onCheckedChange={v => setConsent(!!v)} disabled={busy} className="mt-0.5" />
                         <Label htmlFor="up-consent" className="text-sm font-normal leading-snug">
-                            Ich habe die Rechte an diesen Aufnahmen, und abgebildete Personen sind mit der Veröffentlichung im Workspace einverstanden.
+                            Ich habe die Rechte an diesen Aufnahmen, und abgebildete Personen sind mit der Bereitstellung in Fotissimo einverstanden.
                         </Label>
                     </div>
                 </div>
