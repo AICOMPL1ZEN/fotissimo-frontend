@@ -2,7 +2,15 @@ import { useEffect } from 'react';
 import { usePersisted } from '@/lib/persist.js';
 import { DEFAULT_ORG, ACCENTS } from '@/data/sample.js';
 
-const mergeObj = (stored, cur) => (stored && typeof stored === 'object' ? { ...cur, ...stored } : cur);
+const mergeObj = (stored, cur) => {
+    if (!stored || typeof stored !== 'object') return cur;
+    const merged = { ...cur, ...stored };
+    if (!merged.name || merged.name === 'Mein Team') {
+        merged.name = cur.name;
+    }
+    return merged;
+};
+
 const mergeBool = (stored, cur) => (typeof stored === 'boolean' ? stored : cur);
 
 export default function useOrg() {
