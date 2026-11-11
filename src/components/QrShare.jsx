@@ -5,12 +5,8 @@ import { Copy, Check } from 'lucide-react';
 import { qrMatrix } from '@/lib/qr.js';
 
 function hostOrigin() {
-    const anc = window.location.ancestorOrigins;
-    if (anc && anc.length) return anc[anc.length - 1];
-    try {
-        if (document.referrer) return new URL(document.referrer).origin;
-    } catch (e) {
-        console.warn('Fotissimo: Herkunft nicht ermittelbar', e?.message);
+    if (typeof window !== 'undefined' && window.location?.origin) {
+        return window.location.origin;
     }
     return '';
 }
@@ -49,7 +45,7 @@ export default function QrShare({ item, onOpenChange }) {
             <DialogContent className="max-w-sm">
                 <DialogHeader>
                     <DialogTitle>Teilen</DialogTitle>
-                    <DialogDescription>Nur Mitglieder dieses Workspaces können den Link öffnen.</DialogDescription>
+                    <DialogDescription>Nur berechtigte Mitglieder deiner Organisation können den Link öffnen.</DialogDescription>
                 </DialogHeader>
                 {url && origin ? (
                     <div className="flex flex-col items-center gap-4">
@@ -61,7 +57,7 @@ export default function QrShare({ item, onOpenChange }) {
                     </div>
                 ) : (
                     <p className="text-sm text-muted-foreground">
-                        Für dieses Element ist noch kein vollständiger Link verfügbar. Öffne es über den Link „Im Wissensspeicher öffnen“ und teile die Adresse von dort.
+                        Für dieses Element ist im aktuellen Vorschaumodus noch kein direkter Freigabelink verfügbar. Sobald die Server-Speicherung aktiv ist, erscheint hier der QR-Code und Direktlink.
                     </p>
                 )}
             </DialogContent>
