@@ -61,7 +61,7 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
 
             <Block title="Datenschutz">
                 <ul className="list-disc pl-5 space-y-1 text-sm text-foreground">
-                    <li>Uploads sind für alle Mitglieder dieses Workspaces sichtbar.</li>
+                    <li>Uploads sind für berechtigte Mitglieder der Organisation sichtbar.</li>
                     <li>Personen werden nur mit manuell vergebenen Vornamen angezeigt, es gibt keine Gesichtserkennung.</li>
                     <li>Die KI erzeugt nur Schlagwörter, eine Beschreibung und erkannten Text und benennt keine Personen.</li>
                     <li>Favoriten, Alben und spätere Bearbeitungen bleiben in diesem Browser.</li>
@@ -70,7 +70,7 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
 
             <Block title="Galerie zurücksetzen">
                 <p className="text-sm text-muted-foreground max-w-xl">
-                    Blendet alle bisherigen Elemente für dich aus, auf allen Geräten. Für andere Mitglieder bleibt alles sichtbar, Dateien werden nicht gelöscht.
+                    Blendet alle bisherigen Elemente für dich in diesem Browser aus. Dateien werden dabei nicht gelöscht.
                 </p>
                 <Button variant="outline" className="text-destructive" onClick={() => setConfirm(true)}>
                     <RotateCcw className="w-4 h-4 mr-2" />Für mich zurücksetzen
@@ -79,7 +79,7 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
 
             <ConfirmDialog open={confirm} onOpenChange={setConfirm} destructive
                 title="Galerie für dich zurücksetzen?"
-                description="Alle bisher hochgeladenen Elemente werden für dich ausgeblendet. Das lässt sich nicht rückgängig machen."
+                description="Alle bisher hochgeladenen Elemente werden für dich in diesem Browser ausgeblendet. Das lässt sich nicht rückgängig machen."
                 confirmLabel="Zurücksetzen" onConfirm={onReset} />
         </div>
     );
