@@ -1,7 +1,7 @@
 export const SOURCE = 'Fotissimo';
 export const LEGACY_SOURCES = ['Fotissimo', 'Aperture'];
 
-export const DEFAULT_ORG = { name: 'Mein Team', accent: 'navy' };
+export const DEFAULT_ORG = { name: 'AI COMPL1ZEN', accent: 'navy' };
 
 export const ACCENTS = [
     { id: 'navy', label: 'Navy', hex: '#1E3A5F', light: '213 52% 25%', dark: '213 55% 70%' },
