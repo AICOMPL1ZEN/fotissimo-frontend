@@ -1,6 +1,6 @@
 // Platzhalter fuer die Plattform-API der Ursprungsplattform.
 // store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen (z. B. darkMode, Banner).
-// kb.save haelt Eintraege im Testmodus nur fluechtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
+// kb.save / kb.get / kb.search halten Eintraege im Testmodus nur fluechtig im Arbeitsspeicher (RAM der aktuellen Tab-Sitzung),
 // bis fotissimo-api + S3 angebunden sind.
 
 const STORAGE_PREFIX = "fotissimo:";
@@ -51,12 +51,12 @@ function hasLocalStorage() {
 
 const storeBase = {
   get: (key, fallback = null) => {
-    if (!hasLocalStorage()) return Promise.resolve(fallback);
+    if (!hasLocalStorage()) return fallback;
     try {
       const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
-      return Promise.resolve(raw !== null ? JSON.parse(raw) : fallback);
+      return raw !== null ? JSON.parse(raw) : fallback;
     } catch {
-      return Promise.resolve(fallback);
+      return fallback;
     }
   },
   set: (key, value) => {
@@ -93,30 +93,49 @@ export const kb = guardedProxy("kb", {
       nextCursor: null,
     });
   },
+  get: (id) => {
+    const found = sessionKbItems.find((entry) => entry.id === id);
+    if (!found) {
+      return Promise.reject(new Error(`Eintrag "${id}" nicht im Sitzungs-Speicher gefunden.`));
+    }
+    return Promise.resolve(found);
+  },
   save: (nameOrItem, content, options = {}) => {
     warnOnce('[Fotissimo] "kb.save" speichert im Stub nur fluechtig im Browser-RAM (Testmodus, kein Server).');
     saveCounter += 1;
+    const now = new Date().toISOString();
     const isObjectArg =
       typeof nameOrItem === "object" &&
       nameOrItem !== null &&
       content === undefined;
 
+    const mime = isObjectArg
+      ? nameOrItem.mime_type || nameOrItem.mimeType || "application/octet-stream"
+      : options.mimeType || (content && content.type) || "application/octet-stream";
+
     const savedRecord = isObjectArg
       ? {
           ...nameOrItem,
           id: nameOrItem.id || `local-${Date.now().toString(36)}-${saveCounter}`,
-          createdAt: new Date().toISOString(),
+          mime_type: mime,
+          mimeType: mime,
+          created_at: nameOrItem.created_at || now,
+          createdAt: nameOrItem.createdAt || now,
         }
       : {
           id: options.id || `local-${Date.now().toString(36)}-${saveCounter}`,
           name: String(nameOrItem || `file-${saveCounter}`),
-          mimeType: options.mimeType || (content && content.type) || "application/octet-stream",
+          mime_type: mime,
+          mimeType: mime,
           metadata: options.metadata || {},
           size: (content && content.size) || 0,
-          createdAt: new Date().toISOString(),
+          created_at: now,
+          createdAt: now,
         };
 
-    const existingIndex = sessionKbItems.findIndex((entry) => entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hidden-"));
+    const existingIndex = sessionKbItems.findIndex(
+      (entry) => entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hide-")
+    );
     if (existingIndex !== -1) {
       sessionKbItems[existingIndex] = savedRecord;
     } else {
@@ -136,7 +155,7 @@ export const kb = guardedProxy("kb", {
 export const user = guardedProxy("user", {
   me: placeholder("user.me", {
     id: null,
-    name: "Nicht angemeldet",
+    name: "Gastmodus (lokal)",
     email: "",
     role: "guest",
   }),
@@ -148,4 +167,4 @@ export const ready = Object.assign(() => Promise.resolve(), {
   then: (res, rej) => Promise.resolve().then(res, rej),
 });
 
-export const getSpaceId = () => Promise.resolve("local");
+export const getSpaceId = () => Promise.resolve(null);
