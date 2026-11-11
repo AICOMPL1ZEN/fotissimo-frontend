@@ -116,24 +116,27 @@ export default function useLibrary() {
                     cursor = page.hasMore ? page.nextCursor : null;
                 } while (cursor && rows.length < 5000);
 
-                const prefix = `fotissimo-hide-${info.id}-`;
-                const ids = new Set();
-                let before = null;
-                await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
-                    const md = (await kb.get(m.id)).metadata || {};
-                    if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
-                    (md.ids || []).forEach(x => ids.add(x));
-                    before = maxIso(before, md.before);
-                });
-                if (!alive) return;
-                setKbHidden({ ids: [...ids], before });
+                if (info?.id) {
+                    const prefix = `fotissimo-hide-${info.id}-`;
+                    const ids = new Set();
+                    let before = null;
+                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
+                        const md = (await kb.get(m.id)).metadata || {};
+                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
+                        (md.ids || []).forEach(x => ids.add(x));
+                        before = maxIso(before, md.before);
+                    });
+                    if (!alive) return;
+                    setKbHidden({ ids: [...ids], before });
+                }
 
                 const cands = rows
                     .filter(r => /^(image|video)\//.test(r.mime_type || ''))
                     .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
                 setCandidates(cands);
                 await ready;
-                const fav = new Set(store.get('favIds', []) || []);
+                const storedFavs = store.get('favIds', []);
+                const fav = new Set(Array.isArray(storedFavs) ? storedFavs : []);
                 const weekAgo = Date.now() - 7 * 864e5;
                 const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
                 await hydrate(prio, 4);
@@ -177,7 +180,7 @@ export default function useLibrary() {
     }, [setOverlay, hiddenSet]);
 
     const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
-        if (!me?.id) throw new Error('Benutzer konnte nicht ermittelt werden.');
+        if (!me?.id) return;
         await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
             mimeType: 'application/json',
             metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
