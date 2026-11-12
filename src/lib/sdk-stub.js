@@ -84,6 +84,56 @@ async function apiRequest(path, { method = "GET", body } = {}) {
   return payload;
 }
 
+let hashAuthPromise = null;
+
+async function processAuthHashIfPresent() {
+  if (typeof window === "undefined" || !window.location || !window.location.hash) {
+    return null;
+  }
+
+  const rawHash = window.location.hash.replace(/^#/, "");
+  if (!rawHash) return null;
+
+  const params = new URLSearchParams(rawHash);
+  const confirmToken = params.get("confirm");
+  const loginToken = params.get("login") || params.get("token");
+
+  if (!confirmToken && !loginToken) return null;
+
+  if (!hashAuthPromise) {
+    hashAuthPromise = (async () => {
+      try {
+        if (confirmToken) {
+          await apiRequest("/auth/confirm", {
+            method: "POST",
+            body: { token: confirmToken },
+          });
+        } else if (loginToken) {
+          await apiRequest("/auth/login/verify", {
+            method: "POST",
+            body: { token: loginToken, code: loginToken },
+          });
+        }
+      } catch (err) {
+        console.warn("[Fotissimo] Automatische Hash-Bestätigung fehlgeschlagen:", err);
+      } finally {
+        try {
+          window.history.replaceState(
+            null,
+            document.title,
+            window.location.pathname + window.location.search
+          );
+        } catch {
+          // ignore history errors
+        }
+        hashAuthPromise = null;
+      }
+    })();
+  }
+
+  return hashAuthPromise;
+}
+
 function hasLocalStorage() {
   try {
     return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
@@ -198,6 +248,7 @@ export const kb = guardedProxy("kb", {
 export const user = guardedProxy("user", {
   me: async () => {
     try {
+      await processAuthHashIfPresent();
       const data = await apiRequest("/auth/me", { method: "GET" });
       const u = (data && data.user) || data;
       if (u && (u.id || u.email)) {
@@ -233,11 +284,26 @@ export const user = guardedProxy("user", {
       method: "POST",
       body: { email },
     }),
-  verifyLogin: ({ tokenOrCode, email }) =>
-    apiRequest("/auth/login/verify", {
-      method: "POST",
-      body: { token: tokenOrCode, code: tokenOrCode, email },
-    }),
+  verifyLogin: async ({ tokenOrCode, email }) => {
+    const cleanToken = String(tokenOrCode || "")
+      .trim()
+      .replace(/^.*#(?:confirm|login|token)=/i, "");
+    try {
+      return await apiRequest("/auth/login/verify", {
+        method: "POST",
+        body: { token: cleanToken, code: cleanToken, email },
+      });
+    } catch (firstErr) {
+      try {
+        return await apiRequest("/auth/confirm", {
+          method: "POST",
+          body: { token: cleanToken },
+        });
+      } catch {
+        throw firstErr;
+      }
+    }
+  },
   logout: () =>
     apiRequest("/auth/logout", {
       method: "POST",
