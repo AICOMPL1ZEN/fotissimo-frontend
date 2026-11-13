@@ -102,11 +102,19 @@ export default function App() {
                 await authSdk.requestLogin({ email: authEmail.trim() });
                 toast.success('Anmeldecode gesendet', { description: `Bitte prüfe das Postfach von ${authEmail.trim()}.` });
                 setAuthMode('verify');
-            } else if (authMode === 'verify') {
-                await authSdk.verifyLogin({ email: authEmail.trim(), tokenOrCode: authCode.trim() });
-                toast.success('Erfolgreich angemeldet!');
-                setAuthOpen(false);
-                window.location.reload();
+} else if (authMode === 'verify') {
+    if (!authEmail.trim()) throw new Error('Bitte E-Mail-Adresse eingeben.');
+    await authSdk.verifyLogin({ email: authEmail.trim(), tokenOrCode: authCode.trim() });
+    let me = null;
+    try { me = await authSdk.me(); } catch (e) { console.error('[auth] me nach verify fehlgeschlagen', e); }
+    console.log('[auth] me nach verify:', me);
+    if (!me || !(me.authenticated || me.id)) {
+        throw new Error('Code akzeptiert, aber keine Session erkannt (Cookie wird nicht gesetzt oder nicht gesendet).');
+    }
+    toast.success('Erfolgreich angemeldet!');
+    setAuthOpen(false);
+    window.location.reload();}
+
             } else if (authMode === 'register') {
                 await authSdk.register({ email: authEmail.trim(), displayName: authName.trim() });
                 toast.success('Registrierung gestartet', { description: 'Bitte gib den Bestätigungs-Token aus der E-Mail ein oder klicke auf den Link.' });
@@ -370,7 +378,7 @@ export default function App() {
                         </div>
 
                         <form onSubmit={handleAuthSubmit} className="space-y-4">
-                            {(authMode === 'login' || authMode === 'register') && (
+                            {(authMode === 'login' || authMode === 'register' || authMode === 'verify') && (
                                 <div className="space-y-1.5">
                                     <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
                                     <div className="relative">
