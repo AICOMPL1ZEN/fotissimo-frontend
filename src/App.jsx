@@ -92,7 +92,12 @@ export default function App() {
         })();
     }, []);
 
-    const isAuthenticated = Boolean(lib.me && (lib.me.authenticated || (lib.me.id && lib.me.role !== 'guest')));
+    const [authUser, setAuthUser] = useState(undefined); // undefined = lädt, null = Gast
+useEffect(() => {
+    authSdk.me(true).then(u => setAuthUser(u || null)).catch(() => setAuthUser(null));
+}, []);
+const isAuthenticated = !!authUser;
+
 
     async function handleAuthSubmit(e) {
         e.preventDefault();
