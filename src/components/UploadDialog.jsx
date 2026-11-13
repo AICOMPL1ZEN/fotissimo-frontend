@@ -9,8 +9,35 @@ import { analyzeImage } from '@/lib/analyze.js';
 import { buildFromDetail } from '@/hooks/useLibrary.js';
 import { SOURCE, IMAGE_TYPES, VIDEO_TYPES, FILE_MAX_BYTES, VIDEO_MAX_SECONDS } from '@/data/sample.js';
 
+const EXT_MIME_MAP = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    jfif: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    avif: 'image/avif',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    bmp: 'image/bmp',
+    svg: 'image/svg+xml',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+};
+
+function resolveMimeType(file) {
+    const raw = (file?.type || '').toLowerCase().trim();
+    if (raw === 'image/pjpeg' || raw === 'image/jpg') return 'image/jpeg';
+    if (raw) return raw;
+    const ext = (file?.name || '').split('.').pop()?.toLowerCase() || '';
+    return EXT_MIME_MAP[ext] || '';
+}
+
 export async function persist(file, fields, me, spaceId) {
     const uploadedAt = new Date().toISOString();
+    const mimeType = resolveMimeType(file) || file.type || 'image/jpeg';
     const metadata = {
         source: SOURCE, kind: fields.kind,
         uploadedBy: me?.name || me?.email || 'Unbekannt', uploadedById: me?.id || null, uploadedAt,
@@ -19,23 +46,34 @@ export async function persist(file, fields, me, spaceId) {
         aiTags: fields.ai?.tags || [], aiCaption: fields.ai?.caption || '', aiText: fields.ai?.text || '',
         aiAnalyzedAt: fields.ai ? uploadedAt : null,
     };
-    const { id } = await kb.save(file.name, file, { mimeType: file.type, metadata });
-    const entry = buildFromDetail({ id, name: file.name, mime_type: file.type, created_at: uploadedAt, metadata }, spaceId);
-    return { ...entry, src: URL.createObjectURL(file) };
+    const saved = await kb.save(file.name, file, { mimeType, metadata });
+    const id = saved?.id;
+    const remoteUrl = saved?.url || saved?.metadata?.s3Url || null;
+    const entry = buildFromDetail({ id, name: file.name, mime_type: mimeType, created_at: uploadedAt, metadata }, spaceId);
+    return { ...entry, src: remoteUrl || URL.createObjectURL(file) || fields.thumb };
 }
 
 async function prepare(file) {
-    const isVideo = VIDEO_TYPES.includes(file.type);
-    if (!isVideo && !IMAGE_TYPES.includes(file.type)) throw new Error('Format nicht unterstützt');
+    const mimeType = resolveMimeType(file);
+    const isVideo = VIDEO_TYPES.includes(mimeType) || mimeType.startsWith('video/');
+    const isImage = IMAGE_TYPES.includes(mimeType) || mimeType.startsWith('image/');
+    if (!isVideo && !isImage) throw new Error(`Format nicht unterstützt (${file.name})`);
     if (file.size > FILE_MAX_BYTES) throw new Error('Größer als 25 MB');
     const preview = isVideo ? await videoPoster(file) : await imageThumb(file);
     if (isVideo && preview.duration > VIDEO_MAX_SECONDS) throw new Error('Länger als 120 Sekunden');
-    const exif = file.type === 'image/jpeg' ? await readExif(file) : {};
+    let exif = {};
+    if (mimeType === 'image/jpeg') {
+        try {
+            exif = (await readExif(file)) || {};
+        } catch (err) {
+            console.warn('[Fotissimo] EXIF konnte nicht gelesen werden, überspringe:', file.name, err);
+        }
+    }
     return {
         kind: isVideo ? 'video' : 'photo',
         thumb: preview.thumb,
         fileMeta: {
-            fileName: file.name, fileSize: file.size, format: file.type,
+            fileName: file.name, fileSize: file.size, format: mimeType,
             width: preview.width, height: preview.height,
             ...(isVideo ? { duration: preview.duration } : {}), ...exif,
         },
@@ -96,14 +134,14 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                 <DialogHeader>
                     <DialogTitle>Fotos und Videos hochladen</DialogTitle>
                     <DialogDescription>
-                        JPEG, PNG, WebP, GIF sowie MP4, WebM, MOV · max. 25 MB · Videos bis 120 Sekunden.
+                        JPEG, PNG, WebP, GIF, AVIF, HEIC sowie MP4, WebM, MOV · max. 25 MB · Videos bis 120 Sekunden.
                         Uploads sind für berechtigte Mitglieder in Fotissimo sichtbar.
                     </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
                     <div className="space-y-1.5">
                         <Label htmlFor="up-files">Dateien</Label>
-                        <Input id="up-files" type="file" multiple accept={[...IMAGE_TYPES, ...VIDEO_TYPES].join(',')} disabled={busy}
+                        <Input id="up-files" type="file" multiple accept={[...IMAGE_TYPES, ...VIDEO_TYPES, 'image/*', 'video/*', '.heic', '.heif', '.avif', '.jfif'].join(',')} disabled={busy}
                             onChange={e => { setFiles(Array.from(e.target.files || [])); setStatus({}); }} />
                     </div>
                     <div className="grid sm:grid-cols-2 gap-3">
