@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Alert, AlertTitle, AlertDescription, Button, Skeleton } from '@shadcn/ui';
 import { toast } from 'sonner';
-import { ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, EyeOff, Upload, User, LogIn, LogOut, Mail, KeyRound } from 'lucide-react';
+import { ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, EyeOff, Upload, User, LogIn, LogOut, Mail, MailCheck } from 'lucide-react';
 import TopBar from '@/components/TopBar.jsx';
 import Sidebar from '@/components/Sidebar.jsx';
 import PhotoGrid from '@/components/PhotoGrid.jsx';
@@ -59,12 +59,12 @@ export default function App() {
     const [analyzing, setAnalyzing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
 
-    // Auth-Modal State (passwortlos via E-Mail-Code & Registrierung)
+    // Auth-Modal State (passwortlos, nur Magic-Link)
     const [authOpen, setAuthOpen] = useState(false);
-    const [authMode, setAuthMode] = useState('login'); // 'login' | 'verify' | 'register' | 'confirm'
+    const [authMode, setAuthMode] = useState('login'); // 'login' | 'register' | 'sent'
+    const [sentKind, setSentKind] = useState('login'); // 'login' | 'register'
     const [authEmail, setAuthEmail] = useState('');
     const [authName, setAuthName] = useState('');
-    const [authCode, setAuthCode] = useState('');
     const [authBusy, setAuthBusy] = useState(false);
 
     const [authUser, setAuthUser] = useState(undefined); // undefined = lädt, null = Gast
@@ -108,55 +108,57 @@ export default function App() {
                     toast.success('Erfolgreich angemeldet!');
                     setTimeout(() => window.location.reload(), 600);
                 } else if (attempts[0] === 'confirm' || attempts.length > 1) {
-                    toast.success('Konto bestätigt', { description: 'Bitte jetzt anmelden: Code anfordern.' });
+                    toast.success('Konto bestätigt', { description: 'Fordere jetzt deinen Anmeldelink an.' });
                     setAuthMode('login');
                     setAuthOpen(true);
                 } else {
                     throw new Error('Link akzeptiert, aber keine Session erkannt (Cookie).');
                 }
             } catch (err) {
-                toast.error('Link ungültig oder abgelaufen', { description: err?.message });
+                window.history.replaceState({}, document.title, window.location.pathname);
+                toast.error('Link ungültig oder abgelaufen', { description: err?.message || 'Bitte fordere einen neuen Link an.' });
             }
         })();
     }, []);
+
+    function openAuth(mode) {
+        setAuthMode(mode);
+        setAuthOpen(true);
+    }
+
+    async function sendLoginLink(email) {
+        await authSdk.requestLogin({ email });
+        setSentKind('login');
+        setAuthMode('sent');
+    }
 
     async function handleAuthSubmit(e) {
         e.preventDefault();
         setAuthBusy(true);
         const email = authEmail.trim();
         try {
+            if (!email) throw new Error('Bitte E-Mail-Adresse eingeben.');
             if (authMode === 'login') {
-                await authSdk.requestLogin({ email });
-                toast.success('Anmeldecode gesendet', { description: `Bitte prüfe das Postfach von ${email}.` });
-                setAuthMode('verify');
+                await sendLoginLink(email);
             } else if (authMode === 'register') {
                 await authSdk.register({ email, name: authName.trim() });
-                toast.success('Registrierung gestartet', { description: 'Bitte klicke den Link in der E-Mail oder gib den Token ein.' });
-                setAuthMode('confirm');
-            } else if (authMode === 'verify') {
-                if (!email) throw new Error('Bitte E-Mail-Adresse eingeben.');
-                await authSdk.verifyLogin({ email, tokenOrCode: authCode.trim() });
-                const me = await authSdk.me(true);
-                console.log('[auth] me nach verify:', me);
-                if (!me) throw new Error('Code akzeptiert, aber keine Session erkannt (Cookie wird nicht gesetzt oder nicht gesendet).');
-                toast.success('Erfolgreich angemeldet!');
-                setAuthOpen(false);
-                window.location.reload();
-            } else {
-                await authSdk.confirm({ token: authCode.trim() });
-                const me = await authSdk.me(true);
-                if (me) {
-                    toast.success('Konto aktiviert & angemeldet!');
-                    setAuthOpen(false);
-                    window.location.reload();
-                } else {
-                    toast.success('Konto bestätigt', { description: 'Bitte jetzt einen Anmeldecode anfordern.' });
-                    setAuthCode('');
-                    setAuthMode('login');
-                }
+                setSentKind('register');
+                setAuthMode('sent');
             }
         } catch (err) {
-            toast.error('Anmeldung fehlgeschlagen', { description: err?.message || 'Bitte Eingaben prüfen.' });
+            toast.error('Das hat nicht geklappt', { description: err?.message || 'Bitte Eingaben prüfen.' });
+        } finally {
+            setAuthBusy(false);
+        }
+    }
+
+    async function handleResend() {
+        setAuthBusy(true);
+        try {
+            await sendLoginLink(authEmail.trim());
+            toast.success('Neuer Anmeldelink gesendet');
+        } catch (err) {
+            toast.error('Senden fehlgeschlagen', { description: err?.message });
         } finally {
             setAuthBusy(false);
         }
@@ -298,10 +300,10 @@ export default function App() {
                                 </Button>
                             ) : (
                                 <>
-                                    <Button size="sm" variant="outline" onClick={() => { setAuthMode('register'); setAuthCode(''); setAuthOpen(true); }}>
+                                    <Button size="sm" variant="outline" onClick={() => openAuth('register')}>
                                         Registrieren
                                     </Button>
-                                    <Button size="sm" onClick={() => { setAuthMode('login'); setAuthCode(''); setAuthOpen(true); }}>
+                                    <Button size="sm" onClick={() => openAuth('login')}>
                                         <LogIn className="w-3.5 h-3.5 mr-1.5" />Anmelden
                                     </Button>
                                 </>
@@ -391,24 +393,47 @@ export default function App() {
                 <span>Fotissimo · AI COMPL1ZEN UG</span>
             </footer>
 
-            {/* Passwortlos-Login & Registrierungs-Modal */}
+            {/* Passwortlos-Login & Registrierung (nur Magic-Link) */}
             {authOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setAuthOpen(false)}>
                     <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl space-y-4" onClick={e => e.stopPropagation()}>
                         <div className="flex items-center justify-between">
                             <h2 className="text-lg font-bold text-foreground">
                                 {authMode === 'login' && 'Bei Fotissimo anmelden'}
-                                {authMode === 'verify' && 'Anmeldecode eingeben'}
                                 {authMode === 'register' && 'Neues Konto registrieren'}
-                                {authMode === 'confirm' && 'Registrierung bestätigen'}
+                                {authMode === 'sent' && 'Prüfe dein Postfach'}
                             </h2>
                             <button type="button" onClick={() => setAuthOpen(false)} className="text-muted-foreground hover:text-foreground" aria-label="Schließen">
                                 <X className="w-5 h-5" />
                             </button>
                         </div>
 
-                        <form onSubmit={handleAuthSubmit} className="space-y-4">
-                            {(authMode === 'login' || authMode === 'register' || authMode === 'verify') && (
+                        {authMode === 'sent' ? (
+                            <div className="space-y-4">
+                                <div className="flex items-start gap-3 rounded-md bg-muted p-4">
+                                    <MailCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden />
+                                    <div className="text-sm text-foreground space-y-2">
+                                        <p>
+                                            {sentKind === 'register'
+                                                ? <>Wir haben einen Bestätigungslink an <strong>{authEmail.trim()}</strong> geschickt.</>
+                                                : <>Wir haben einen Anmeldelink an <strong>{authEmail.trim()}</strong> geschickt.</>}
+                                        </p>
+                                        <p className="text-muted-foreground">
+                                            Öffne den Link auf <strong>diesem Gerät</strong> im selben Browser. Auf einem anderen Gerät wirst du dort angemeldet, nicht hier.
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="flex items-center justify-end gap-2">
+                                    <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Schließen</Button>
+                                    {sentKind === 'login' && (
+                                        <Button type="button" variant="outline" disabled={authBusy} onClick={handleResend}>
+                                            {authBusy ? 'Bitte warten…' : 'Link erneut senden'}
+                                        </Button>
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <form onSubmit={handleAuthSubmit} className="space-y-4">
                                 <div className="space-y-1.5">
                                     <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
                                     <div className="relative">
@@ -416,6 +441,7 @@ export default function App() {
                                         <input
                                             type="email"
                                             required
+                                            autoFocus
                                             value={authEmail}
                                             onChange={e => setAuthEmail(e.target.value)}
                                             placeholder="name@firma.de"
@@ -423,62 +449,44 @@ export default function App() {
                                         />
                                     </div>
                                 </div>
-                            )}
 
-                            {authMode === 'register' && (
-                                <div className="space-y-1.5">
-                                    <label className="block text-xs font-semibold text-foreground">Vorname / Anzeigename</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        value={authName}
-                                        onChange={e => setAuthName(e.target.value)}
-                                        placeholder="z. B. Boris"
-                                        className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                    />
-                                </div>
-                            )}
-
-                            {(authMode === 'verify' || authMode === 'confirm') && (
-                                <div className="space-y-1.5">
-                                    <label className="block text-xs font-semibold text-foreground">
-                                        {authMode === 'verify' ? 'Code oder Token aus deiner E-Mail' : 'Bestätigungs-Token aus deiner E-Mail'}
-                                    </label>
-                                    <div className="relative">
-                                        <KeyRound className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                                {authMode === 'register' && (
+                                    <div className="space-y-1.5">
+                                        <label className="block text-xs font-semibold text-foreground">Vorname / Anzeigename</label>
                                         <input
                                             type="text"
                                             required
-                                            value={authCode}
-                                            onChange={e => setAuthCode(e.target.value)}
-                                            placeholder="Code hier einfügen"
-                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                            value={authName}
+                                            onChange={e => setAuthName(e.target.value)}
+                                            placeholder="z. B. Boris"
+                                            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                                         />
                                     </div>
-                                </div>
-                            )}
+                                )}
 
-                            <div className="flex items-center justify-end gap-2 pt-2">
-                                <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Abbrechen</Button>
-                                <Button type="submit" disabled={authBusy}>
-                                    {authBusy ? 'Bitte warten…' : authMode === 'login' ? 'Code anfordern' : authMode === 'register' ? 'Registrieren' : 'Bestätigen'}
-                                </Button>
-                            </div>
-                        </form>
+                                <div className="flex items-center justify-end gap-2 pt-2">
+                                    <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Abbrechen</Button>
+                                    <Button type="submit" disabled={authBusy}>
+                                        {authBusy ? 'Bitte warten…' : authMode === 'login' ? 'Anmeldelink senden' : 'Registrieren'}
+                                    </Button>
+                                </div>
+                            </form>
+                        )}
 
                         <div className="border-t border-border pt-3 flex items-center justify-between text-xs text-muted-foreground">
-                            {authMode === 'login' ? (
-                                <>
-                                    <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('register')}>
-                                        Noch kein Konto? Registrieren
-                                    </button>
-                                    <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('verify')}>
-                                        Code bereits erhalten?
-                                    </button>
-                                </>
-                            ) : (
+                            {authMode === 'login' && (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('register')}>
+                                    Noch kein Konto? Registrieren
+                                </button>
+                            )}
+                            {authMode === 'register' && (
                                 <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
-                                    Zurück zur Anmeldung
+                                    Schon ein Konto? Anmelden
+                                </button>
+                            )}
+                            {authMode === 'sent' && (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
+                                    Andere E-Mail-Adresse verwenden
                                 </button>
                             )}
                         </div>
