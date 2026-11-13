@@ -19,14 +19,21 @@ async function pool(items, limit, fn) {
 
 export function managedWithThumb(d) {
     const md = d?.metadata || {};
-    return LEGACY_SOURCES.includes(md.source) && md.kind !== 'hide'
-        && typeof md.thumb === 'string' && md.thumb.startsWith('data:');
+    const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
+    const hasValidThumb = typeof md.thumb === 'string' && (
+        md.thumb.startsWith('data:') ||
+        md.thumb.startsWith('https://') ||
+        md.thumb.startsWith('http://') ||
+        md.thumb.startsWith('/')
+    );
+    return hasValidSource && md.kind !== 'hide' && hasValidThumb;
 }
 
 export function buildFromDetail(d, spaceId) {
     const md = d.metadata || {};
     const fm = md.fileMeta || {};
     const createdAt = md.uploadedAt || d.updated_at || d.created_at;
+    const remoteUrl = d.url || md.s3Url || md.url || null;
     return {
         id: `kb-${d.id}`, kbId: d.id,
         kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
@@ -34,8 +41,10 @@ export function buildFromDetail(d, spaceId) {
         dateIso: fm.dateTaken || createdAt,
         ratio: fm.width && fm.height ? fm.width / fm.height : 1,
         place: md.place || '', people: Array.isArray(md.people) ? md.people : [], tags: [],
-        favorite: false, src: null, thumb: md.thumb,
-        kbHref: spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null,
+        favorite: false,
+        src: remoteUrl || md.thumb || null,
+        thumb: md.thumb || remoteUrl,
+        kbHref: remoteUrl || (spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null),
         uploadedBy: md.uploadedBy || '', uploadedById: md.uploadedById || null,
         uploadedAt: md.uploadedAt || null, createdAt,
         aiTags: md.aiTags || [], aiCaption: md.aiCaption || '', aiText: md.aiText || '',
