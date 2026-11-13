@@ -4,6 +4,7 @@
 // - kb.save / kb.get / kb.search halten Eintraege vorerst im RAM-Fallback, bis die Mediathek-Endpunkte aktiv sind.
 
 const STORAGE_PREFIX = "fotissimo:";
+const PENDING_EMAIL_KEY = "fotissimo:pending_login_email";
 const warned = new Set();
 
 const DEFAULT_API_BASE =
@@ -48,6 +49,18 @@ function guardedProxy(prefix, overrides = {}) {
       return notConnected(`${prefix}.${prop}`);
     },
   });
+}
+
+// Hilfsfunktion: Extrahiert reinen Token oder 6-stelligen Code auch aus kompletten URLs
+function extractTokenOrCode(rawInput) {
+  const str = String(rawInput || "").trim();
+  if (!str) return "";
+  // Falls eine komplette URL oder ein Hash (#login=... / #confirm=... / #token=...) eingefügt wurde:
+  const hashMatch = str.match(/#(?:login|confirm|token)=([^&\s]+)/i);
+  if (hashMatch && hashMatch[1]) return decodeURIComponent(hashMatch[1].trim());
+  const queryMatch = str.match(/[?&](?:token|code|login|confirm)=([^&\s#]+)/i);
+  if (queryMatch && queryMatch[1]) return decodeURIComponent(queryMatch[1].trim());
+  return str.replace(/^.*#(?:confirm|login|token)=/i, "").trim();
 }
 
 async function apiRequest(path, { method = "GET", body } = {}) {
@@ -277,23 +290,60 @@ export const user = guardedProxy("user", {
   confirm: ({ token }) =>
     apiRequest("/auth/confirm", {
       method: "POST",
-      body: { token },
+      body: { token: extractTokenOrCode(token) },
     }),
-  requestLogin: ({ email }) =>
-    apiRequest("/auth/login/request", {
+  requestLogin: (arg) => {
+    const rawEmail = typeof arg === "object" && arg !== null ? arg.email : arg;
+    const cleanEmail = String(rawEmail || "").trim().toLowerCase();
+    try {
+      if (cleanEmail && typeof window !== "undefined" && window.sessionStorage) {
+        window.sessionStorage.setItem(PENDING_EMAIL_KEY, cleanEmail);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return apiRequest("/auth/login/request", {
       method: "POST",
-      body: { email },
-    }),
-  verifyLogin: async ({ tokenOrCode, email }) => {
-    const cleanToken = String(tokenOrCode || "")
-      .trim()
-      .replace(/^.*#(?:confirm|login|token)=/i, "");
+      body: { email: cleanEmail },
+    });
+  },
+  verifyLogin: async (arg, emailArg) => {
+    const rawToken =
+      typeof arg === "object" && arg !== null
+        ? arg.tokenOrCode || arg.token || arg.code
+        : arg;
+    const rawEmail =
+      typeof arg === "object" && arg !== null ? arg.email : emailArg;
+
+    const cleanToken = extractTokenOrCode(rawToken);
+    let cleanEmail = String(rawEmail || "").trim().toLowerCase();
+
+    if (!cleanEmail) {
+      try {
+        if (typeof window !== "undefined" && window.sessionStorage) {
+          cleanEmail = window.sessionStorage.getItem(PENDING_EMAIL_KEY) || "";
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const isSixDigitCode = /^\d{6}$/.test(cleanToken);
+
     try {
       return await apiRequest("/auth/login/verify", {
         method: "POST",
-        body: { token: cleanToken, code: cleanToken, email },
+        body: {
+          token: cleanToken,
+          code: cleanToken,
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+        },
       });
     } catch (firstErr) {
+      // Bei 6-stelligem Zahlencode niemals auf /auth/confirm ausweichen
+      if (isSixDigitCode || cleanToken.length <= 10) {
+        throw firstErr;
+      }
       try {
         return await apiRequest("/auth/confirm", {
           method: "POST",
