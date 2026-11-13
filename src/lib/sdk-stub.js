@@ -11,37 +11,29 @@ function resolveApiBaseUrl() {
   if (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_API_URL) {
     return String(import.meta.env.VITE_API_URL).replace(/\/+$/, "");
   }
-  if (typeof window !== "undefined" && window.location) {
-    const host = window.location.hostname;
-    if (host === "fotissimo.compl1zen.de" || host.endsWith(".compl1zen.de")) {
-      return "https://api.fotissimo.compl1zen.de";
-    }
-  }
   return "https://api.fotissimo.compl1zen.de";
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
 
-let cachedUser = undefined;
+let cachedUser = undefined; // undefined = nicht geladen, null = Gast
 
 export async function apiRequest(path, options = {}) {
   const url = `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
   const headers = new Headers(options.headers || {});
+  const isJsonBody =
+    options.body && typeof options.body === "object" &&
+    !(options.body instanceof FormData) && !(options.body instanceof Blob);
 
-  if (options.body && typeof options.body === "object" && !(options.body instanceof FormData) && !(options.body instanceof Blob)) {
-    if (!headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
-    }
+  if (isJsonBody && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
   }
 
   const response = await fetch(url, {
     ...options,
     headers,
     credentials: "include",
-    body:
-      options.body && typeof options.body === "object" && !(options.body instanceof FormData) && !(options.body instanceof Blob)
-        ? JSON.stringify(options.body)
-        : options.body,
+    body: isJsonBody ? JSON.stringify(options.body) : options.body,
   });
 
   const contentType = response.headers.get("content-type") || "";
@@ -66,26 +58,23 @@ function extractTokenOrCode(rawInput) {
   const trimmed = String(rawInput || "").trim();
   if (!trimmed) return "";
 
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.includes("?")) {
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.includes("?") || trimmed.includes("#")) {
     try {
-      const url = new URL(trimmed.startsWith("http") ? trimmed : `https://fotissimo.compl1zen.de/${trimmed}`);
-      const fromQuery =
-        url.searchParams.get("token") ||
-        url.searchParams.get("code") ||
-        url.searchParams.get("login_token") ||
-        url.searchParams.get("confirm_token");
-      if (fromQuery) return fromQuery.trim();
-
-      const parts = url.pathname.split("/").filter(Boolean);
-      if (parts.length > 0) {
-        return parts[parts.length - 1].trim();
+      const url = new URL(trimmed.startsWith("http") ? trimmed : `https://fotissimo.compl1zen.de/${trimmed.replace(/^\/+/, "")}`);
+      const hash = new URLSearchParams(url.hash.replace(/^#\/?/, ""));
+      const keys = ["login", "confirm", "token", "code", "loginToken", "confirmToken", "login_token", "confirm_token"];
+      for (const k of keys) {
+        const v = hash.get(k) || url.searchParams.get(k);
+        if (v) return v.trim();
       }
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1].trim();
     } catch {
-      // Fallback
+      // Fallback unten
     }
   }
 
-  const tokenMatch = trimmed.match(/[?&](?:token|code)=([^&\s]+)/i);
+  const tokenMatch = trimmed.match(/[?&#](?:token|code|login|confirm)=([^&\s]+)/i);
   if (tokenMatch && tokenMatch[1]) {
     try {
       return decodeURIComponent(tokenMatch[1]).trim();
@@ -104,13 +93,9 @@ function guardedProxy(namespace, target) {
         const value = obj[prop];
         return typeof value === "function" ? value.bind(obj) : value;
       }
-      if (prop === "then" || typeof prop === "symbol") {
-        return undefined;
-      }
+      if (prop === "then" || typeof prop === "symbol") return undefined;
       return async () => {
-        throw new Error(
-          `[SDK-Stub] ${namespace}.${String(prop)}() ist noch nicht mit der Backend-API verbunden.`
-        );
+        throw new Error(`[SDK-Stub] ${namespace}.${String(prop)}() ist noch nicht mit der Backend-API verbunden.`);
       };
     },
   });
@@ -155,6 +140,7 @@ function normalizeEmailInput(emailOrPayload) {
   }
   return "";
 }
+
 function normalizeUser(u) {
   if (!u || typeof u !== "object" || (!u.id && !u.email)) return null;
   const name = u.name || u.displayName || u.display_name || (u.email ? String(u.email).split("@")[0] : "Nutzer");
@@ -183,7 +169,7 @@ export const auth = {
       if (err.status !== 404 && err.status !== 405) throw err;
       res = await apiRequest("/auth/confirm", { method: "POST", body: { token } });
     }
-    cachedUser = normalizeUser(res && res.user) || undefined; // undefined = beim nächsten me() neu laden
+    cachedUser = normalizeUser(res && res.user) || undefined;
     return res;
   },
 
@@ -223,95 +209,6 @@ export const auth = {
       const data = await apiRequest("/auth/me", { method: "GET" });
       const raw = data && typeof data === "object" ? ("user" in data ? data.user : data) : null;
       cachedUser = normalizeUser(raw);
-      return cachedUser;
-    } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        cachedUser = null;
-        return null;
-      }
-      throw err;
-    }
-  },
-
-  async logout() {
-    try {
-      await apiRequest("/auth/logout", { method: "POST" });
-    } finally {
-      cachedUser = null;
-    }
-  },
-};
-
-
-  async confirmAccount(rawInput) {
-    const rawToken =
-      typeof rawInput === "object" && rawInput !== null
-        ? rawInput.token || rawInput.code || ""
-        : rawInput;
-    const token = extractTokenOrCode(rawToken);
-    const res = await apiRequest(`/auth/confirm?token=${encodeURIComponent(token)}`, {
-      method: "GET",
-    });
-    if (res && res.user) {
-      cachedUser = res.user;
-    }
-    return res;
-  },
-
-  async requestLogin(emailOrPayload) {
-    const email = normalizeEmailInput(emailOrPayload);
-    if (!email) {
-      throw new Error("Bitte gib eine gültige E-Mail-Adresse ein.");
-    }
-    return await apiRequest("/auth/login/request", {
-      method: "POST",
-      body: { email },
-    });
-  },
-
-  async sendCode(emailOrPayload) {
-    return await this.requestLogin(emailOrPayload);
-  },
-
-  async verifyLogin(payload, maybeCode) {
-    const email =
-      typeof payload === "string"
-        ? payload.trim().toLowerCase()
-        : normalizeEmailInput(payload);
-    const rawCode =
-      typeof payload === "string"
-        ? maybeCode
-        : (payload && (payload.codeOrToken || payload.code || payload.token || ""));
-
-    const cleaned = extractTokenOrCode(rawCode);
-    if (!cleaned) {
-      throw new Error("Bitte gib einen gültigen Code oder Login-Token ein.");
-    }
-
-    const isSixDigitCode = /^\d{6}$/.test(cleaned);
-    const body = isSixDigitCode
-      ? { email, code: cleaned, token: cleaned }
-      : { email, token: cleaned, code: cleaned };
-
-    const res = await apiRequest("/auth/login/verify", {
-      method: "POST",
-      body,
-    });
-    cachedUser = (res && res.user) || null;
-    return res;
-  },
-
-  async verifyCode(payload, maybeCode) {
-    return await this.verifyLogin(payload, maybeCode);
-  },
-
-  async me(forceRefresh = false) {
-    if (!forceRefresh && cachedUser !== undefined) {
-      return cachedUser;
-    }
-    try {
-      const data = await apiRequest("/auth/me", { method: "GET" });
-      cachedUser = (data && (data.user || data)) || null;
       return cachedUser;
     } catch (err) {
       if (err.status === 401 || err.status === 403) {
@@ -387,6 +284,18 @@ const IDB_NAME = "fotissimo_kb_db_v1";
 const IDB_STORE = "kb_items";
 let idbLoaded = false;
 
+// Remote-/kb wird nach dem ersten 404/401/403 für diese Sitzung abgeschaltet (kein Konsolen-Rauschen)
+let remoteKbEnabled = true;
+async function kbApi(path, options) {
+  if (!remoteKbEnabled) throw new Error("kb-remote deaktiviert");
+  try {
+    return await apiRequest(path, options);
+  } catch (err) {
+    if (err.status === 404 || err.status === 401 || err.status === 403) remoteKbEnabled = false;
+    throw err;
+  }
+}
+
 function openKbDb() {
   return new Promise((resolve, reject) => {
     if (typeof window === "undefined" || !window.indexedDB) {
@@ -410,18 +319,16 @@ async function ensureKbLoaded() {
     const db = await openKbDb();
     const items = await new Promise((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, "readonly");
-      const store = tx.objectStore(IDB_STORE);
-      const req = store.getAll();
+      const req = tx.objectStore(IDB_STORE).getAll();
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error);
     });
     items.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
     sessionKbItems.splice(0, sessionKbItems.length, ...items);
-    idbLoaded = true;
   } catch (err) {
     console.warn("[SDK-Stub] IndexedDB-Laden fehlgeschlagen:", err);
-    idbLoaded = true;
   }
+  idbLoaded = true;
 }
 
 async function persistKbItemLocal(item) {
@@ -451,16 +358,6 @@ async function deleteKbItemLocal(id) {
     console.warn("[SDK-Stub] IndexedDB-Löschen fehlgeschlagen:", err);
   }
 }
-let remoteKbEnabled = true;
-async function kbApi(path, options) {
-  if (!remoteKbEnabled) throw new Error("kb-remote deaktiviert");
-  try {
-    return await apiRequest(path, options);
-  } catch (err) {
-    if (err.status === 404 || err.status === 401 || err.status === 403) remoteKbEnabled = false;
-    throw err;
-  }
-}
 
 export const kb = guardedProxy("kb", {
   search: async (_query = "", options = {}) => {
@@ -469,7 +366,7 @@ export const kb = guardedProxy("kb", {
       const params = new URLSearchParams();
       if (options.limit) params.set("limit", String(options.limit));
       if (options.cursor) params.set("cursor", String(options.cursor));
-      const remote = await apiRequest(`/kb?${params.toString()}`, { method: "GET" });
+      const remote = await kbApi(`/kb?${params.toString()}`, { method: "GET" });
       if (remote && Array.isArray(remote.data)) {
         for (const item of remote.data) {
           const idx = sessionKbItems.findIndex((x) => x.id === item.id);
@@ -479,22 +376,17 @@ export const kb = guardedProxy("kb", {
         return remote;
       }
     } catch {
-      // Solange /kb in fotissimo-api oder S3 noch nicht aktiv ist: nahtloser Fallback auf IndexedDB
+      // Fallback auf IndexedDB, solange /kb in fotissimo-api nicht existiert
     }
-    return {
-      data: [...sessionKbItems],
-      hasMore: false,
-      nextCursor: null,
-    };
+    return { data: [...sessionKbItems], hasMore: false, nextCursor: null };
   },
 
   get: async (id) => {
     await ensureKbLoaded();
     const localFound = sessionKbItems.find((entry) => entry.id === id);
     if (localFound) return localFound;
-
     try {
-      const remoteItem = await apiRequest(`/kb/${encodeURIComponent(id)}`, { method: "GET" });
+      const remoteItem = await kbApi(`/kb/${encodeURIComponent(id)}`, { method: "GET" });
       if (remoteItem && remoteItem.id) {
         sessionKbItems.push(remoteItem);
         await persistKbItemLocal(remoteItem);
@@ -510,15 +402,11 @@ export const kb = guardedProxy("kb", {
     await ensureKbLoaded();
     saveCounter += 1;
     const now = new Date().toISOString();
-    const isObjectArg =
-      typeof nameOrItem === "object" &&
-      nameOrItem !== null &&
-      content === undefined;
+    const isObjectArg = typeof nameOrItem === "object" && nameOrItem !== null && content === undefined;
 
     const mime = isObjectArg
       ? nameOrItem.mime_type || nameOrItem.mimeType || "application/octet-stream"
       : options.mimeType || (content && content.type) || "application/octet-stream";
-
     const name = isObjectArg ? String(nameOrItem.name || `file-${saveCounter}`) : String(nameOrItem || `file-${saveCounter}`);
     const metadata = isObjectArg ? (nameOrItem.metadata || {}) : (options.metadata || {});
     const size = isObjectArg ? (nameOrItem.size || 0) : ((content && content.size) || 0);
@@ -526,24 +414,19 @@ export const kb = guardedProxy("kb", {
     let s3Url = null;
     let remoteId = null;
 
-    // S3 Presigned-Upload Pfad (aktiviert sich automatisch, sobald /kb in fotissimo-api mit S3 konfiguriert ist)
     try {
-      if (content instanceof Blob || content instanceof File) {
-        const presign = await apiRequest("/kb/presign", {
+      if (content instanceof Blob) {
+        const presign = await kbApi("/kb/presign", {
           method: "POST",
           body: { name, mimeType: mime, size },
         });
         if (presign && presign.uploadUrl) {
-          await fetch(presign.uploadUrl, {
-            method: "PUT",
-            headers: { "Content-Type": mime },
-            body: content,
-          });
+          await fetch(presign.uploadUrl, { method: "PUT", headers: { "Content-Type": mime }, body: content });
           s3Url = presign.publicUrl || presign.s3Url || null;
           remoteId = presign.id || null;
         }
       }
-      const apiSaved = await apiRequest("/kb", {
+      const apiSaved = await kbApi("/kb", {
         method: "POST",
         body: {
           id: remoteId || options.id,
@@ -559,7 +442,7 @@ export const kb = guardedProxy("kb", {
         s3Url = apiSaved.url || s3Url;
       }
     } catch {
-      // Solange S3 / /kb in fotissimo-api noch nicht eingerichtet ist: lokal in IndexedDB speichern
+      // Lokal in IndexedDB speichern, solange /kb bzw. S3 nicht eingerichtet ist
     }
 
     const savedRecord = {
@@ -579,11 +462,8 @@ export const kb = guardedProxy("kb", {
         entry.id === savedRecord.id ||
         (entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hide-"))
     );
-    if (existingIndex !== -1) {
-      sessionKbItems[existingIndex] = savedRecord;
-    } else {
-      sessionKbItems.unshift(savedRecord);
-    }
+    if (existingIndex !== -1) sessionKbItems[existingIndex] = savedRecord;
+    else sessionKbItems.unshift(savedRecord);
 
     await persistKbItemLocal(savedRecord);
     return savedRecord;
@@ -595,9 +475,9 @@ export const kb = guardedProxy("kb", {
     if (index !== -1) sessionKbItems.splice(index, 1);
     await deleteKbItemLocal(id);
     try {
-      await apiRequest(`/kb/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await kbApi(`/kb/${encodeURIComponent(id)}`, { method: "DELETE" });
     } catch {
-      // ignore if backend route not yet active
+      // ignore, solange Backend-Route fehlt
     }
     return { ok: true, id };
   },
