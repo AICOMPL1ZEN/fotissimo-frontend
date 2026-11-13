@@ -1,83 +1,196 @@
-import React from 'react';
-import { Progress, Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, cn } from '@shadcn/ui';
-import Logo from '@/components/Logo.jsx';
-import { Image, Film, Star, FolderOpen, Share2, Users, Settings, Cloud, AlertTriangle } from 'lucide-react';
-import { formatBytes } from '@/lib/exif.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import './sidebar.css';
 
-const NAV = [
-    { id: 'photos', label: 'Fotos', icon: Image, group: 'Bibliothek' },
-    { id: 'videos', label: 'Videos', icon: Film, group: 'Bibliothek' },
-    { id: 'favorites', label: 'Favoriten', icon: Star, group: 'Bibliothek' },
-    { id: 'albums', label: 'Alben', icon: FolderOpen, group: 'Bibliothek' },
-    { id: 'shared', label: 'Geteilt', icon: Share2, group: 'Team' },
-    { id: 'people', label: 'Personen', icon: Users, group: 'Team' },
-    { id: 'settings', label: 'Einstellungen', icon: Settings, group: 'System' },
-];
-const GROUPS = ['Bibliothek', 'Team', 'System'];
+const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
+const MOBILE_QUERY = '(max-width: 900px)';
 
-function NavList({ page, onNavigate, label }) {
-    const isActive = id => page === id || (id === 'albums' && page.startsWith('album/'));
-    return (
-                <nav className="space-y-4" aria-label={label}>
-                    {GROUPS.map(g => (
-                    <div key={g} className="space-y-0.5">
-                    <p className="px-4 pb-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{g}</p>
-                    {NAV.filter(n => n.group === g).map(({ id, label, icon: Icon }) => (
-                        <a key={id} href={`#${id}`} aria-current={isActive(id) ? 'page' : undefined} onClick={onNavigate}
-                            className={cn(
-                                'flex items-center gap-3 rounded-full px-4 py-2.5 md:py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                isActive(id) ? 'bg-primary/10 text-primary font-bold' : 'text-foreground/80 hover:bg-muted',
-                            )}>
-                            <Icon className="w-4 h-4" aria-hidden />
-                            {label}
-                        </a>
-                    ))}
-                    </div>
-                    ))}
-                </nav>
-    );
+function useIsMobile() {
+  const [mobile, setMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia(MOBILE_QUERY);
+    const onChange = (e) => setMobile(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return mobile;
 }
 
-function StorageCard({ usedBytes, totalGb }) {
-    const total = totalGb * 1024 ** 3;
-    const pct = Math.min(100, (usedBytes / total) * 100);
-    const low = 100 - pct < 10;
-    return (
-                <div className="mt-auto mx-1 rounded-md border border-border bg-background p-3 space-y-2">
-                    <p className="flex items-center gap-2 text-sm text-foreground"><Cloud className="w-4 h-4" aria-hidden />Speicher</p>
-                    <Progress value={pct} className="h-1.5" aria-label="Speicherbelegung" />
-                    <p className="text-xs text-muted-foreground">{formatBytes(usedBytes)} von {totalGb} GB belegt</p>
-                    {low && (
-                        <p className="flex items-center gap-1.5 text-xs text-destructive">
-                            <AlertTriangle className="w-3.5 h-3.5" aria-hidden />Weniger als 10 % frei
-                        </p>
-                    )}
-                </div>
-    );
+/**
+ * Zustand der Sidebar.
+ * Desktop: ein- und ausklappen (nur Icons), Zustand bleibt im Browser gespeichert.
+ * Mobil: Off-Canvas-Schublade mit Abdunklung.
+ */
+export function useSidebarState() {
+  const isMobile = useIsMobile();
+
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0');
+    } catch {
+      /* Speicher nicht verfügbar: Zustand gilt nur für diese Sitzung */
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (!isMobile) setMobileOpen(false);
+  }, [isMobile]);
+
+  const toggle = useCallback(() => {
+    if (isMobile) setMobileOpen((o) => !o);
+    else setCollapsed((c) => !c);
+  }, [isMobile]);
+
+  const close = useCallback(() => setMobileOpen(false), []);
+
+  return {
+    isMobile,
+    collapsed: !isMobile && collapsed,
+    mobileOpen,
+    toggle,
+    close,
+  };
 }
 
-export default function Sidebar({ page, usedBytes, totalGb, menuOpen, onMenuOpenChange }) {
-    return (
-        <>
-            <Sheet open={!!menuOpen} onOpenChange={onMenuOpenChange}>
-                <SheetContent id="mobile-nav" side="left" className="w-72 max-w-[85vw] p-0 flex flex-col">
-                    <SheetHeader className="px-5 pt-5 pb-3 border-b border-border text-left">
-                        <SheetTitle className="sr-only">Menü</SheetTitle>
-                        <SheetDescription className="sr-only">Navigation durch die Galerie</SheetDescription>
-                        <a href="#photos" onClick={() => onMenuOpenChange(false)} aria-label="Fotissimo – zu den Fotos" className="inline-flex">
-                            <Logo className="h-10" />
-                        </a>
-                    </SheetHeader>
-                    <div className="flex-1 overflow-y-auto px-3 py-4 flex flex-col gap-6">
-                        <NavList page={page} label="Hauptnavigation mobil" onNavigate={() => onMenuOpenChange(false)} />
-                        <StorageCard usedBytes={usedBytes} totalGb={totalGb} />
-                    </div>
-                </SheetContent>
-            </Sheet>
-            <aside className="hidden md:flex w-60 shrink-0 flex-col gap-6 px-3 py-5 sticky top-20 h-[calc(100vh-5rem)] bg-muted/40 border-r border-border">
-                <NavList page={page} label="Hauptnavigation" />
-                <StorageCard usedBytes={usedBytes} totalGb={totalGb} />
-            </aside>
-        </>
-    );
+function MenuIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="18" x2="20" y2="18" />
+    </svg>
+  );
+}
+
+function CloseIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <line x1="6" y1="6" x2="18" y2="18" />
+      <line x1="18" y1="6" x2="6" y2="18" />
+    </svg>
+  );
+}
+
+/** Button für den Header: auf dem Desktop ein- und ausklappen, mobil öffnen und schließen. */
+export function SidebarToggle({ state, controls = 'fx-sidebar' }) {
+  const expanded = state.isMobile ? state.mobileOpen : !state.collapsed;
+  return (
+    <button
+      type="button"
+      className="fx-sidebar-toggle"
+      onClick={state.toggle}
+      aria-controls={controls}
+      aria-expanded={expanded}
+      aria-label={expanded ? 'Navigation einklappen' : 'Navigation ausklappen'}
+      title={expanded ? 'Navigation einklappen' : 'Navigation ausklappen'}
+    >
+      <MenuIcon />
+    </button>
+  );
+}
+
+/**
+ * sections: [{ title: 'Bibliothek', items: [{ id: 'photos', label: 'Fotos', icon: IconComponent }] }]
+ * footer: z. B. die Speicheranzeige. Wird im eingeklappten Zustand ausgeblendet.
+ */
+export default function Sidebar({ state, sections, activeId, onSelect, footer, id = 'fx-sidebar' }) {
+  const { isMobile, collapsed, mobileOpen, close } = state;
+  const closeRef = useRef(null);
+
+  useEffect(() => {
+    if (!isMobile || !mobileOpen) return undefined;
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    closeRef.current?.focus();
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isMobile, mobileOpen, close]);
+
+  const className = [
+    'fx-sidebar',
+    collapsed && 'is-collapsed',
+    isMobile && 'is-mobile',
+    mobileOpen && 'is-open',
+  ].filter(Boolean).join(' ');
+
+  return (
+    <>
+      {isMobile && mobileOpen && (
+        <div className="fx-sidebar-backdrop" onClick={close} aria-hidden="true" />
+      )}
+
+      <nav id={id} className={className} aria-label="Hauptnavigation">
+        {isMobile && (
+          <div className="fx-sidebar-mobile-head">
+            <span className="fx-sidebar-brand">Fotissimo</span>
+            <button
+              ref={closeRef}
+              type="button"
+              className="fx-sidebar-toggle"
+              onClick={close}
+              aria-label="Navigation schließen"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        )}
+
+        <div className="fx-sidebar-scroll">
+          {sections.map((section) => (
+            <div className="fx-sidebar-section" key={section.title}>
+              <div className="fx-sidebar-heading">{section.title}</div>
+              <ul className="fx-sidebar-list">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.id === activeId;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        className="fx-nav-item"
+                        aria-current={active ? 'page' : undefined}
+                        title={collapsed ? item.label : undefined}
+                        onClick={() => {
+                          onSelect(item.id);
+                          if (isMobile) close();
+                        }}
+                      >
+                        {Icon && <Icon className="fx-nav-icon" aria-hidden="true" />}
+                        <span className="fx-nav-label">{item.label}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </div>
+
+        {footer && <div className="fx-sidebar-footer">{footer}</div>}
+      </nav>
+    </>
+  );
 }
