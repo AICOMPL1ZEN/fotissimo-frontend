@@ -1,230 +1,492 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { kb, user, getSpaceId, ready, store } from '@nuwacom/sdk';
-import { toast } from 'sonner';
-import { usePersisted } from '@/lib/persist.js';
-import { LEGACY_SOURCES, SOURCE } from '@/data/sample.js';
+/**
+ * Production Entkopplungs-Adapter (Ersatz für @nuwacom/sdk)
+ * - Auth & User: Verbunden mit https://api.fotissimo.compl1zen.de
+ * - KB (Mediathek): S3-Presigned-Upload-ready via fotissimo-api + persistenter IndexedDB-Speicher
+ * - Store (UI-Settings): Persistiert via localStorage
+ */
 
-const unionIds = (s, c) => (Array.isArray(s) ? [...new Set([...s, ...c])] : c);
-const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
-const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
-const rowTime = r => r.updated_at || r.created_at || '';
+const STORAGE_PREFIX = "fotissimo_store_v1:";
 
-async function pool(items, limit, fn) {
-    let i = 0;
-    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-        while (i < items.length) await fn(items[i++]);
-    });
-    await Promise.all(workers);
-}
-
-export function managedWithThumb(d) {
-    const md = d?.metadata || {};
-    const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
-    const hasValidThumb = typeof md.thumb === 'string' && (
-        md.thumb.startsWith('data:') ||
-        md.thumb.startsWith('https://') ||
-        md.thumb.startsWith('http://') ||
-        md.thumb.startsWith('/')
-    );
-    return hasValidSource && md.kind !== 'hide' && hasValidThumb;
-}
-
-export function buildFromDetail(d, spaceId) {
-    const md = d.metadata || {};
-    const fm = md.fileMeta || {};
-    const createdAt = md.uploadedAt || d.updated_at || d.created_at;
-    const remoteUrl = d.url || md.s3Url || md.url || null;
-    return {
-        id: `kb-${d.id}`, kbId: d.id,
-        kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
-        title: md.title || d.title || d.name,
-        dateIso: fm.dateTaken || createdAt,
-        ratio: fm.width && fm.height ? fm.width / fm.height : 1,
-        place: md.place || '', people: Array.isArray(md.people) ? md.people : [], tags: [],
-        favorite: false,
-        src: remoteUrl || md.thumb || null,
-        thumb: md.thumb || remoteUrl,
-        kbHref: remoteUrl || (spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null),
-        uploadedBy: md.uploadedBy || '', uploadedById: md.uploadedById || null,
-        uploadedAt: md.uploadedAt || null, createdAt,
-        aiTags: md.aiTags || [], aiCaption: md.aiCaption || '', aiText: md.aiText || '',
-        meta: fm, history: [],
-    };
-}
-
-export function compactOverlay(overlay, hiddenKbIds, budget = 60000) {
-    const out = {};
-    for (const [id, v] of Object.entries(overlay)) {
-        if (hiddenKbIds.has(id.replace(/^kb-/, ''))) continue;
-        const next = { ...v };
-        if (next.aiText) next.aiText = next.aiText.slice(0, 400);
-        if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
-        if (next.history) next.history = next.history.slice(-8);
-        out[id] = next;
+function resolveApiBaseUrl() {
+  if (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_API_URL) {
+    return String(import.meta.env.VITE_API_URL).replace(/\/+$/, "");
+  }
+  if (typeof window !== "undefined" && window.location) {
+    const host = window.location.hostname;
+    if (host === "fotissimo.compl1zen.de" || host.endsWith(".compl1zen.de")) {
+      return "https://api.fotissimo.compl1zen.de";
     }
-    const size = () => JSON.stringify(out).length;
-    if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
-    if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
-    return out;
+  }
+  return "https://api.fotissimo.compl1zen.de";
 }
 
-export default function useLibrary() {
-    const [me, setMe] = useState(null);
-    const [spaceId, setSpaceId] = useState(null);
-    const [session, setSession] = useState([]);
-    const [details, setDetails] = useState({});
-    const [candidates, setCandidates] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [backgroundDone, setBackgroundDone] = useState(false);
-    const [error, setError] = useState(null);
-    const [kbHidden, setKbHidden] = useState({ ids: [], before: null });
-    const [favIds, setFavIds] = usePersisted('favIds', [], unionIds);
-    const [hiddenIds, setHiddenIds] = usePersisted('hiddenIds', [], unionIds);
-    const [hiddenBefore, setHiddenBefore] = usePersisted('hiddenBefore', null, maxIso);
-    const [overlay, setOverlay] = usePersisted('photoMeta', {}, mergeObj);
-    const tried = useRef(new Set());
-    const spaceRef = useRef(null);
+export const API_BASE_URL = resolveApiBaseUrl();
 
-    const hydrate = useCallback(async (rows, limit) => {
-        const todo = rows.filter(r => !tried.current.has(r.id));
-        todo.forEach(r => tried.current.add(r.id));
-        let buffer = {};
-        let n = 0;
-        const flush = () => {
-            const b = buffer;
-            buffer = {};
-            if (Object.keys(b).length) setDetails(prev => ({ ...prev, ...b }));
-        };
-        await pool(todo, limit, async r => {
-            try {
-                const d = await kb.get(r.id);
-                if (managedWithThumb(d)) { const e = buildFromDetail(d, spaceRef.current); buffer[e.id] = e; }
-            } catch (e) {
-                tried.current.delete(r.id);
-                console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
-            }
-            if (++n % 8 === 0) flush();
-        });
-        flush();
-    }, []);
+let cachedUser = undefined;
 
-    useEffect(() => {
-        let alive = true;
-        (async () => {
-            try {
-                const [info, sid] = await Promise.all([user.me(), getSpaceId().catch(() => null)]);
-                if (!alive) return;
-                spaceRef.current = sid;
-                setMe(info);
-                setSpaceId(sid);
-                const rows = [];
-                let cursor = null;
-                do {
-                    const page = await kb.search('', { limit: 100, cursor });
-                    rows.push(...(page.data || []));
-                    cursor = page.hasMore ? page.nextCursor : null;
-                } while (cursor && rows.length < 5000);
+export async function apiRequest(path, options = {}) {
+  const url = `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+  const headers = new Headers(options.headers || {});
 
-                if (info?.id) {
-                    const prefix = `fotissimo-hide-${info.id}-`;
-                    const ids = new Set();
-                    let before = null;
-                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
-                        const md = (await kb.get(m.id)).metadata || {};
-                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
-                        (md.ids || []).forEach(x => ids.add(x));
-                        before = maxIso(before, md.before);
-                    });
-                    if (!alive) return;
-                    setKbHidden({ ids: [...ids], before });
-                }
+  if (options.body && typeof options.body === "object" && !(options.body instanceof FormData) && !(options.body instanceof Blob)) {
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+  }
 
-                const cands = rows
-                    .filter(r => /^(image|video)\//.test(r.mime_type || ''))
-                    .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
-                setCandidates(cands);
-                await ready;
-                const storedFavs = store.get('favIds', []);
-                const fav = new Set(Array.isArray(storedFavs) ? storedFavs : []);
-                const weekAgo = Date.now() - 7 * 864e5;
-                const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
-                await hydrate(prio, 4);
-                if (!alive) return;
-                setLoading(false);
-                await hydrate(cands, 2);
-                if (alive) setBackgroundDone(true);
-            } catch (e) {
-                if (alive) { setError(e); setLoading(false); setBackgroundDone(true); }
-            }
-        })();
-        return () => { alive = false; };
-    }, [hydrate]);
+  const response = await fetch(url, {
+    ...options,
+    headers,
+    credentials: "include",
+    body:
+      options.body && typeof options.body === "object" && !(options.body instanceof FormData) && !(options.body instanceof Blob)
+        ? JSON.stringify(options.body)
+        : options.body,
+  });
 
-    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
-    const cutoff = maxIso(hiddenBefore, kbHidden.before);
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("application/json")
+    ? await response.json().catch(() => null)
+    : await response.text().catch(() => null);
 
-    const photos = useMemo(() => {
-        const map = new Map();
-        session.forEach(e => map.set(e.id, e));
-        Object.values(details).forEach(e => { if (!map.has(e.id)) map.set(e.id, e); });
-        const fav = new Set(favIds);
-        return [...map.values()]
-            .filter(e => !(hiddenSet.has(e.kbId) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
-            .map(e => ({ ...e, ...(overlay[e.id] || {}), favorite: fav.has(e.id) }))
-            .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
-    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+  if (!response.ok) {
+    const errorMsg =
+      (data && typeof data === "object" && (data.error || data.message)) ||
+      `API-Fehler (${response.status})`;
+    const err = new Error(errorMsg);
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
 
-    const usedBytes = useMemo(() => photos.reduce((s, p) => s + (Number(p.meta?.fileSize) || 0), 0), [photos]);
+  return data;
+}
 
-    const addPhotos = useCallback(entries => {
-        setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
-    }, []);
+function extractTokenOrCode(rawInput) {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) return "";
 
-    const toggleFavorite = useCallback(id => {
-        setFavIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
-    }, [setFavIds]);
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.includes("?")) {
+    try {
+      const url = new URL(trimmed.startsWith("http") ? trimmed : `https://fotissimo.compl1zen.de/${trimmed}`);
+      const fromQuery =
+        url.searchParams.get("token") ||
+        url.searchParams.get("code") ||
+        url.searchParams.get("login_token") ||
+        url.searchParams.get("confirm_token");
+      if (fromQuery) return fromQuery.trim();
 
-    const updateEntry = useCallback((id, patch) => {
-        setOverlay(prev => compactOverlay({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }, hiddenSet));
-    }, [setOverlay, hiddenSet]);
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (parts.length > 0) {
+        return parts[parts.length - 1].trim();
+      }
+    } catch {
+      // Fallback
+    }
+  }
 
-    const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
-        if (!me?.id) return;
-        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
-            mimeType: 'application/json',
-            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
-        });
-    }, [me]);
+  const tokenMatch = trimmed.match(/[?&](?:token|code)=([^&\s]+)/i);
+  if (tokenMatch && tokenMatch[1]) {
+    try {
+      return decodeURIComponent(tokenMatch[1]).trim();
+    } catch {
+      return tokenMatch[1].trim();
+    }
+  }
 
-    const hide = useCallback(async kbIds => {
-        if (!kbIds.length) return;
-        setHiddenIds(prev => [...new Set([...prev, ...kbIds])]);
-        setOverlay(prev => compactOverlay(prev, new Set(kbIds)));
-        try {
-            await writeHideMarker({ ids: kbIds });
-        } catch (e) {
-            toast.error('Ausblenden nur in diesem Browser gespeichert', { description: e?.message });
+  return trimmed;
+}
+
+function guardedProxy(namespace, target) {
+  return new Proxy(target, {
+    get(obj, prop) {
+      if (prop in obj) {
+        const value = obj[prop];
+        return typeof value === "function" ? value.bind(obj) : value;
+      }
+      if (prop === "then" || typeof prop === "symbol") {
+        return undefined;
+      }
+      return async () => {
+        throw new Error(
+          `[SDK-Stub] ${namespace}.${String(prop)}() ist noch nicht mit der Backend-API verbunden.`
+        );
+      };
+    },
+  });
+}
+
+function readLocal(key, fallback = null) {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
+    return raw !== null ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocal(key, value) {
+  try {
+    window.localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
+  } catch (err) {
+    console.warn("[SDK-Stub] localStorage write fehlgeschlagen:", err);
+  }
+}
+
+function removeLocal(key) {
+  try {
+    window.localStorage.removeItem(STORAGE_PREFIX + key);
+  } catch {
+    // ignore
+  }
+}
+
+export const ready = Promise.resolve(true);
+
+export async function getSpaceId() {
+  return "fotissimo-local-space";
+}
+
+export const auth = {
+  async register({ email, name }) {
+    return await apiRequest("/auth/register", {
+      method: "POST",
+      body: { email, name },
+    });
+  },
+
+  async confirmAccount(rawToken) {
+    const token = extractTokenOrCode(rawToken);
+    const res = await apiRequest(`/auth/confirm?token=${encodeURIComponent(token)}`, {
+      method: "GET",
+    });
+    if (res && res.user) {
+      cachedUser = res.user;
+    }
+    return res;
+  },
+
+  async requestLogin(email) {
+    return await apiRequest("/auth/login/request", {
+      method: "POST",
+      body: { email },
+    });
+  },
+
+  async verifyLogin({ email, codeOrToken }) {
+    const cleaned = extractTokenOrCode(codeOrToken);
+    if (!cleaned) {
+      throw new Error("Bitte gib einen gültigen Code oder Login-Token ein.");
+    }
+
+    const isSixDigitCode = /^\d{6}$/.test(cleaned);
+    const payload = isSixDigitCode
+      ? { email: String(email || "").trim().toLowerCase(), code: cleaned, token: cleaned }
+      : { email: String(email || "").trim().toLowerCase(), token: cleaned, code: cleaned };
+
+    const res = await apiRequest("/auth/login/verify", {
+      method: "POST",
+      body: payload,
+    });
+    cachedUser = (res && res.user) || null;
+    return res;
+  },
+
+  async me(forceRefresh = false) {
+    if (!forceRefresh && cachedUser !== undefined) {
+      return cachedUser;
+    }
+    try {
+      const data = await apiRequest("/auth/me", { method: "GET" });
+      cachedUser = (data && (data.user || data)) || null;
+      return cachedUser;
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        cachedUser = null;
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  async logout() {
+    try {
+      await apiRequest("/auth/logout", { method: "POST" });
+    } finally {
+      cachedUser = null;
+    }
+  },
+};
+
+export const user = guardedProxy("user", {
+  me: async () => await auth.me(),
+  get: async () => await auth.me(),
+  current: async () => await auth.me(),
+  login: async (email) => await auth.requestLogin(email),
+  logout: async () => await auth.logout(),
+  register: async (payload) => await auth.register(payload),
+  verify: async (payload) => await auth.verifyLogin(payload),
+  confirm: async (token) => await auth.confirmAccount(token),
+});
+
+export const store = guardedProxy("store", {
+  get: (key, fallback = null) => readLocal(key, fallback),
+  set: (key, value) => {
+    writeLocal(key, value);
+    return value;
+  },
+  delete: (key) => {
+    removeLocal(key);
+    return true;
+  },
+  remove: (key) => {
+    removeLocal(key);
+    return true;
+  },
+  list: () => {
+    const result = {};
+    try {
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(STORAGE_PREFIX)) {
+          const shortKey = k.slice(STORAGE_PREFIX.length);
+          result[shortKey] = readLocal(shortKey, null);
         }
-    }, [setHiddenIds, setOverlay, writeHideMarker]);
+      }
+    } catch {
+      // ignore
+    }
+    return result;
+  },
+});
 
-    const resetAll = useCallback(async () => {
-        const now = new Date().toISOString();
-        setHiddenBefore(now);
-        try {
-            await writeHideMarker({ before: now });
-            toast.success('Galerie für dich zurückgesetzt');
-        } catch (e) {
-            toast.error('Zurücksetzen nur in diesem Browser gespeichert', { description: e?.message });
-        }
-    }, [setHiddenBefore, writeHideMarker]);
+// ============================================================================
+// Mediathek (KB) Adapter: S3-Presigned-Upload-ready + IndexedDB-Persistenz
+// ============================================================================
+let saveCounter = 0;
+const sessionKbItems = [];
+const IDB_NAME = "fotissimo_kb_db_v1";
+const IDB_STORE = "kb_items";
+let idbLoaded = false;
 
-    const ensureMore = useCallback((count = 24) => {
-        const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
-        if (next.length) hydrate(next, 4);
-    }, [candidates, hydrate]);
-
-    return {
-        me, spaceId, photos, loading, backgroundDone, error, usedBytes,
-        addPhotos, toggleFavorite, updateEntry, hide, resetAll, ensureMore,
+function openKbDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof window === "undefined" || !window.indexedDB) {
+      return reject(new Error("IndexedDB nicht verfügbar"));
+    }
+    const req = window.indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: "id" });
+      }
     };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 }
+
+async function ensureKbLoaded() {
+  if (idbLoaded) return;
+  try {
+    const db = await openKbDb();
+    const items = await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    items.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    sessionKbItems.splice(0, sessionKbItems.length, ...items);
+    idbLoaded = true;
+  } catch (err) {
+    console.warn("[SDK-Stub] IndexedDB-Laden fehlgeschlagen:", err);
+    idbLoaded = true;
+  }
+}
+
+async function persistKbItemLocal(item) {
+  try {
+    const db = await openKbDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn("[SDK-Stub] IndexedDB-Speichern fehlgeschlagen:", err);
+  }
+}
+
+async function deleteKbItemLocal(id) {
+  try {
+    const db = await openKbDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn("[SDK-Stub] IndexedDB-Löschen fehlgeschlagen:", err);
+  }
+}
+
+export const kb = guardedProxy("kb", {
+  search: async (_query = "", options = {}) => {
+    await ensureKbLoaded();
+    try {
+      const params = new URLSearchParams();
+      if (options.limit) params.set("limit", String(options.limit));
+      if (options.cursor) params.set("cursor", String(options.cursor));
+      const remote = await apiRequest(`/kb?${params.toString()}`, { method: "GET" });
+      if (remote && Array.isArray(remote.data)) {
+        for (const item of remote.data) {
+          const idx = sessionKbItems.findIndex((x) => x.id === item.id);
+          if (idx !== -1) sessionKbItems[idx] = item;
+          else sessionKbItems.push(item);
+        }
+        return remote;
+      }
+    } catch {
+      // Solange /kb in fotissimo-api oder S3 noch nicht aktiv ist: nahtloser Fallback auf IndexedDB
+    }
+    return {
+      data: [...sessionKbItems],
+      hasMore: false,
+      nextCursor: null,
+    };
+  },
+
+  get: async (id) => {
+    await ensureKbLoaded();
+    const localFound = sessionKbItems.find((entry) => entry.id === id);
+    if (localFound) return localFound;
+
+    try {
+      const remoteItem = await apiRequest(`/kb/${encodeURIComponent(id)}`, { method: "GET" });
+      if (remoteItem && remoteItem.id) {
+        sessionKbItems.push(remoteItem);
+        await persistKbItemLocal(remoteItem);
+        return remoteItem;
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(`Eintrag "${id}" nicht im Speicher gefunden.`);
+  },
+
+  save: async (nameOrItem, content, options = {}) => {
+    await ensureKbLoaded();
+    saveCounter += 1;
+    const now = new Date().toISOString();
+    const isObjectArg =
+      typeof nameOrItem === "object" &&
+      nameOrItem !== null &&
+      content === undefined;
+
+    const mime = isObjectArg
+      ? nameOrItem.mime_type || nameOrItem.mimeType || "application/octet-stream"
+      : options.mimeType || (content && content.type) || "application/octet-stream";
+
+    const name = isObjectArg ? String(nameOrItem.name || `file-${saveCounter}`) : String(nameOrItem || `file-${saveCounter}`);
+    const metadata = isObjectArg ? (nameOrItem.metadata || {}) : (options.metadata || {});
+    const size = isObjectArg ? (nameOrItem.size || 0) : ((content && content.size) || 0);
+
+    let s3Url = null;
+    let remoteId = null;
+
+    // S3 Presigned-Upload Pfad (aktiviert sich automatisch, sobald /kb in fotissimo-api mit S3 konfiguriert ist)
+    try {
+      if (content instanceof Blob || content instanceof File) {
+        const presign = await apiRequest("/kb/presign", {
+          method: "POST",
+          body: { name, mimeType: mime, size },
+        });
+        if (presign && presign.uploadUrl) {
+          await fetch(presign.uploadUrl, {
+            method: "PUT",
+            headers: { "Content-Type": mime },
+            body: content,
+          });
+          s3Url = presign.publicUrl || presign.s3Url || null;
+          remoteId = presign.id || null;
+        }
+      }
+      const apiSaved = await apiRequest("/kb", {
+        method: "POST",
+        body: {
+          id: remoteId || options.id,
+          name,
+          mime_type: mime,
+          size,
+          url: s3Url,
+          metadata: s3Url ? { ...metadata, s3Url } : metadata,
+        },
+      });
+      if (apiSaved && apiSaved.id) {
+        remoteId = apiSaved.id;
+        s3Url = apiSaved.url || s3Url;
+      }
+    } catch {
+      // Solange S3 / /kb in fotissimo-api noch nicht eingerichtet ist: lokal in IndexedDB speichern
+    }
+
+    const savedRecord = {
+      id: remoteId || options.id || `local-${Date.now().toString(36)}-${saveCounter}`,
+      name,
+      mime_type: mime,
+      mimeType: mime,
+      url: s3Url,
+      metadata: s3Url ? { ...metadata, s3Url } : metadata,
+      size,
+      created_at: now,
+      createdAt: now,
+    };
+
+    const existingIndex = sessionKbItems.findIndex(
+      (entry) =>
+        entry.id === savedRecord.id ||
+        (entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hide-"))
+    );
+    if (existingIndex !== -1) {
+      sessionKbItems[existingIndex] = savedRecord;
+    } else {
+      sessionKbItems.unshift(savedRecord);
+    }
+
+    await persistKbItemLocal(savedRecord);
+    return savedRecord;
+  },
+
+  delete: async (id) => {
+    await ensureKbLoaded();
+    const index = sessionKbItems.findIndex((entry) => entry.id === id);
+    if (index !== -1) sessionKbItems.splice(index, 1);
+    await deleteKbItemLocal(id);
+    try {
+      await apiRequest(`/kb/${encodeURIComponent(id)}`, { method: "DELETE" });
+    } catch {
+      // ignore if backend route not yet active
+    }
+    return { ok: true, id };
+  },
+});
+
+export const ai = guardedProxy("ai", {});
+export const email = guardedProxy("email", {});
+
+export default {
+  API_BASE_URL,
+  apiRequest,
+  ready,
+  getSpaceId,
+  auth,
+  user,
+  store,
+  kb,
+  ai,
+  email,
+};
