@@ -59,6 +59,7 @@ export default function App() {
     const [analyzing, setAnalyzing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
 
+    // Auth-Modal State (passwortlos via E-Mail-Code & Registrierung)
     const [authOpen, setAuthOpen] = useState(false);
     const [authMode, setAuthMode] = useState('login'); // 'login' | 'verify' | 'register' | 'confirm'
     const [authEmail, setAuthEmail] = useState('');
@@ -108,7 +109,8 @@ export default function App() {
                     setTimeout(() => window.location.reload(), 600);
                 } else if (attempts[0] === 'confirm' || attempts.length > 1) {
                     toast.success('Konto bestätigt', { description: 'Bitte jetzt anmelden: Code anfordern.' });
-                    setAuthMode('login'); setAuthOpen(true);
+                    setAuthMode('login');
+                    setAuthOpen(true);
                 } else {
                     throw new Error('Link akzeptiert, aber keine Session erkannt (Cookie).');
                 }
@@ -160,6 +162,15 @@ export default function App() {
         }
     }
 
+    async function handleLogout() {
+        try {
+            await authSdk.logout();
+            toast.success('Abgemeldet');
+            window.location.reload();
+        } catch (err) {
+            toast.error('Abmelden fehlgeschlagen', { description: err?.message });
+        }
+    }
 
     const byId = useMemo(() => new Map(lib.photos.map(p => [p.id, p])), [lib.photos]);
     const index = useMemo(() => buildIndex(lib.photos), [lib.photos]);
@@ -272,7 +283,7 @@ export default function App() {
                             <User className="w-4 h-4 text-primary shrink-0" />
                             {isAuthenticated ? (
                                 <span>
-                                    Angemeldet als <strong className="text-foreground">{authUser.me?.name}</strong> ({lib.me?.email})
+                                    Angemeldet als <strong className="text-foreground">{authUser?.name}</strong> ({authUser?.email})
                                 </span>
                             ) : (
                                 <span>
@@ -397,56 +408,22 @@ export default function App() {
                         </div>
 
                         <form onSubmit={handleAuthSubmit} className="space-y-4">
-                        {(authMode === 'login' || authMode === 'register' || authMode === 'verify') && (
-    <div className="space-y-1.5">
-        <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
-        <div className="relative">
-            <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
-            <input
-                type="email"
-                required
-                value={authEmail}
-                onChange={e => setAuthEmail(e.target.value)}
-                placeholder="name@firma.de"
-                className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-            />
-        </div>
-    </div>
-)}
-
-    e.preventDefault();
-    setAuthBusy(true);
-    const email = authEmail.trim();
-    try {
-        if (authMode === 'login') {
-            await authSdk.requestLogin({ email });
-            toast.success('Anmeldecode gesendet', { description: `Bitte prüfe das Postfach von ${email}.` });
-            setAuthMode('verify');
-        } else if (authMode === 'register') {
-            await authSdk.register({ email, name: authName.trim() });
-            toast.success('Registrierung gestartet', { description: 'Bitte klicke den Link in der E-Mail oder gib den Token ein.' });
-            setAuthMode('confirm');
-        } else {
-            if (authMode === 'verify') {
-                if (!email) throw new Error('Bitte E-Mail-Adresse eingeben.');
-                await authSdk.verifyLogin({ email, tokenOrCode: authCode.trim() });
-            } else {
-                await authSdk.confirm({ token: authCode.trim() });
-            }
-            const me = await authSdk.me(true);
-            console.log('[auth] me nach Login:', me);
-            if (!me) throw new Error('Code akzeptiert, aber keine Session erkannt (Cookie wird nicht gesetzt oder nicht gesendet).');
-            toast.success('Erfolgreich angemeldet!');
-            setAuthOpen(false);
-            window.location.reload();
-        }
-    } catch (err) {
-        toast.error('Anmeldung fehlgeschlagen', { description: err?.message || 'Bitte Eingaben prüfen.' });
-    } finally {
-        setAuthBusy(false);
-    }
-}
-
+                            {(authMode === 'login' || authMode === 'register' || authMode === 'verify') && (
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
+                                    <div className="relative">
+                                        <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                                        <input
+                                            type="email"
+                                            required
+                                            value={authEmail}
+                                            onChange={e => setAuthEmail(e.target.value)}
+                                            placeholder="name@firma.de"
+                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                        />
+                                    </div>
+                                </div>
+                            )}
 
                             {authMode === 'register' && (
                                 <div className="space-y-1.5">
