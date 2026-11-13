@@ -155,16 +155,93 @@ function normalizeEmailInput(emailOrPayload) {
   }
   return "";
 }
+function normalizeUser(u) {
+  if (!u || typeof u !== "object" || (!u.id && !u.email)) return null;
+  const name = u.name || u.displayName || u.display_name || (u.email ? String(u.email).split("@")[0] : "Nutzer");
+  return { ...u, name, authenticated: true };
+}
 
 export const auth = {
   async register(payload) {
     const email = normalizeEmailInput(payload);
-    const name = (payload && typeof payload === "object" && payload.name) ? String(payload.name).trim() : "";
-    return await apiRequest("/auth/register", {
-      method: "POST",
-      body: { email, name },
-    });
+    const name = payload && typeof payload === "object"
+      ? String(payload.name || payload.displayName || "").trim()
+      : "";
+    return await apiRequest("/auth/register", { method: "POST", body: { email, name } });
   },
+
+  async confirmAccount(rawInput) {
+    const raw = typeof rawInput === "object" && rawInput !== null
+      ? (rawInput.token || rawInput.code || "")
+      : rawInput;
+    const token = extractTokenOrCode(raw);
+    if (!token) throw new Error("Bitte gib einen gültigen Bestätigungs-Token ein.");
+    let res;
+    try {
+      res = await apiRequest(`/auth/confirm?token=${encodeURIComponent(token)}`, { method: "GET" });
+    } catch (err) {
+      if (err.status !== 404 && err.status !== 405) throw err;
+      res = await apiRequest("/auth/confirm", { method: "POST", body: { token } });
+    }
+    cachedUser = normalizeUser(res && res.user) || undefined; // undefined = beim nächsten me() neu laden
+    return res;
+  },
+
+  async requestLogin(emailOrPayload) {
+    const email = normalizeEmailInput(emailOrPayload);
+    if (!email) throw new Error("Bitte gib eine gültige E-Mail-Adresse ein.");
+    return await apiRequest("/auth/login/request", { method: "POST", body: { email } });
+  },
+
+  async sendCode(emailOrPayload) {
+    return await this.requestLogin(emailOrPayload);
+  },
+
+  async verifyLogin(payload, maybeCode) {
+    const email = typeof payload === "string" ? payload.trim().toLowerCase() : normalizeEmailInput(payload);
+    const rawCode = typeof payload === "string"
+      ? maybeCode
+      : (payload && (payload.tokenOrCode || payload.codeOrToken || payload.code || payload.token || ""));
+    const cleaned = extractTokenOrCode(rawCode);
+    if (!cleaned) throw new Error("Bitte gib einen gültigen Code oder Login-Token ein.");
+
+    const res = await apiRequest("/auth/login/verify", {
+      method: "POST",
+      body: { email: email || undefined, code: cleaned, token: cleaned },
+    });
+    cachedUser = normalizeUser(res && res.user) || undefined;
+    return res;
+  },
+
+  async verifyCode(payload, maybeCode) {
+    return await this.verifyLogin(payload, maybeCode);
+  },
+
+  async me(forceRefresh = false) {
+    if (!forceRefresh && cachedUser !== undefined) return cachedUser;
+    try {
+      const data = await apiRequest("/auth/me", { method: "GET" });
+      const raw = data && typeof data === "object" ? ("user" in data ? data.user : data) : null;
+      cachedUser = normalizeUser(raw);
+      return cachedUser;
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        cachedUser = null;
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  async logout() {
+    try {
+      await apiRequest("/auth/logout", { method: "POST" });
+    } finally {
+      cachedUser = null;
+    }
+  },
+};
+
 
   async confirmAccount(rawInput) {
     const rawToken =
@@ -372,6 +449,16 @@ async function deleteKbItemLocal(id) {
     });
   } catch (err) {
     console.warn("[SDK-Stub] IndexedDB-Löschen fehlgeschlagen:", err);
+  }
+}
+let remoteKbEnabled = true;
+async function kbApi(path, options) {
+  if (!remoteKbEnabled) throw new Error("kb-remote deaktiviert");
+  try {
+    return await apiRequest(path, options);
+  } catch (err) {
+    if (err.status === 404 || err.status === 401 || err.status === 403) remoteKbEnabled = false;
+    throw err;
   }
 }
 
