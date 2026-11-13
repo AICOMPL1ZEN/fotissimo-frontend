@@ -1,369 +1,230 @@
-// Hybride Plattform-SDK-Bruecke fuer Fotissimo (Produktion + Fallback).
-// - user.* spricht live mit fotissimo-api (https://api.fotissimo.compl1zen.de) inkl. HttpOnly-Session-Cookie.
-// - store.get / store.set nutzen localStorage fuer lokale UI-Einstellungen.
-// - kb.save / kb.get / kb.search halten Eintraege vorerst im RAM-Fallback, bis die Mediathek-Endpunkte aktiv sind.
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { kb, user, getSpaceId, ready, store } from '@nuwacom/sdk';
+import { toast } from 'sonner';
+import { usePersisted } from '@/lib/persist.js';
+import { LEGACY_SOURCES, SOURCE } from '@/data/sample.js';
 
-const STORAGE_PREFIX = "fotissimo:";
-const PENDING_EMAIL_KEY = "fotissimo:pending_login_email";
-const warned = new Set();
+const unionIds = (s, c) => (Array.isArray(s) ? [...new Set([...s, ...c])] : c);
+const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
+const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
+const rowTime = r => r.updated_at || r.created_at || '';
 
-const DEFAULT_API_BASE =
-  (typeof import.meta !== "undefined" &&
-    import.meta.env &&
-    import.meta.env.VITE_API_BASE_URL) ||
-  "https://api.fotissimo.compl1zen.de";
-
-export const API_BASE_URL = String(DEFAULT_API_BASE).replace(/\/+$/, "");
-
-const GUEST_USER = {
-  id: null,
-  name: "Gastmodus (nicht angemeldet)",
-  email: "",
-  role: "guest",
-  authenticated: false,
-};
-
-function warnOnce(message) {
-  if (!warned.has(message)) {
-    warned.add(message);
-    console.warn(message);
-  }
-}
-
-function notConnected(name) {
-  return () => {
-    warnOnce(`[Fotissimo] Plattform-API "${name}" ist nicht angebunden (Stub).`);
-    return Promise.reject(new Error(`Plattform-API "${name}" ist nicht angebunden.`));
-  };
-}
-
-function guardedProxy(prefix, overrides = {}) {
-  return new Proxy(overrides, {
-    get: (target, prop) => {
-      if (typeof prop !== "string" || prop === "then" || prop === "toJSON") {
-        return undefined;
-      }
-      if (prop in target) {
-        return target[prop];
-      }
-      return notConnected(`${prefix}.${prop}`);
-    },
-  });
-}
-
-// Hilfsfunktion: Extrahiert reinen Token oder 6-stelligen Code auch aus kompletten URLs
-function extractTokenOrCode(rawInput) {
-  const str = String(rawInput || "").trim();
-  if (!str) return "";
-  // Falls eine komplette URL oder ein Hash (#login=... / #confirm=... / #token=...) eingefügt wurde:
-  const hashMatch = str.match(/#(?:login|confirm|token)=([^&\s]+)/i);
-  if (hashMatch && hashMatch[1]) return decodeURIComponent(hashMatch[1].trim());
-  const queryMatch = str.match(/[?&](?:token|code|login|confirm)=([^&\s#]+)/i);
-  if (queryMatch && queryMatch[1]) return decodeURIComponent(queryMatch[1].trim());
-  return str.replace(/^.*#(?:confirm|login|token)=/i, "").trim();
-}
-
-async function apiRequest(path, { method = "GET", body } = {}) {
-  const headers = { Accept: "application/json" };
-  const init = {
-    method,
-    headers,
-    credentials: "include",
-  };
-
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, init);
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const err = new Error(
-      (payload && (payload.error || payload.message)) ||
-        `API-Fehler ${response.status} bei ${path}`
-    );
-    err.status = response.status;
-    err.payload = payload;
-    throw err;
-  }
-
-  return payload;
-}
-
-let hashAuthPromise = null;
-
-async function processAuthHashIfPresent() {
-  if (typeof window === "undefined" || !window.location || !window.location.hash) {
-    return null;
-  }
-
-  const rawHash = window.location.hash.replace(/^#/, "");
-  if (!rawHash) return null;
-
-  const params = new URLSearchParams(rawHash);
-  const confirmToken = params.get("confirm");
-  const loginToken = params.get("login") || params.get("token");
-
-  if (!confirmToken && !loginToken) return null;
-
-  if (!hashAuthPromise) {
-    hashAuthPromise = (async () => {
-      try {
-        if (confirmToken) {
-          await apiRequest("/auth/confirm", {
-            method: "POST",
-            body: { token: confirmToken },
-          });
-        } else if (loginToken) {
-          await apiRequest("/auth/login/verify", {
-            method: "POST",
-            body: { token: loginToken, code: loginToken },
-          });
-        }
-      } catch (err) {
-        console.warn("[Fotissimo] Automatische Hash-Bestätigung fehlgeschlagen:", err);
-      } finally {
-        try {
-          window.history.replaceState(
-            null,
-            document.title,
-            window.location.pathname + window.location.search
-          );
-        } catch {
-          // ignore history errors
-        }
-        hashAuthPromise = null;
-      }
-    })();
-  }
-
-  return hashAuthPromise;
-}
-
-function hasLocalStorage() {
-  try {
-    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
-  } catch {
-    return false;
-  }
-}
-
-const storeBase = {
-  get: (key, fallback = null) => {
-    if (!hasLocalStorage()) return fallback;
-    try {
-      const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
-      return raw !== null ? JSON.parse(raw) : fallback;
-    } catch {
-      return fallback;
-    }
-  },
-  set: (key, value) => {
-    if (!hasLocalStorage()) return Promise.resolve(false);
-    try {
-      window.localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
-      return Promise.resolve(true);
-    } catch (err) {
-      return Promise.reject(err);
-    }
-  },
-  remove: (key) => {
-    if (!hasLocalStorage()) return Promise.resolve(false);
-    try {
-      window.localStorage.removeItem(STORAGE_PREFIX + key);
-      return Promise.resolve(true);
-    } catch (err) {
-      return Promise.reject(err);
-    }
-  },
-};
-
-export const store = guardedProxy("store", storeBase);
-
-let saveCounter = 0;
-const sessionKbItems = [];
-
-export const kb = guardedProxy("kb", {
-  search: () => {
-    warnOnce('[Fotissimo] "kb.search" liest im Stub noch aus dem fluechtigen Sitzungs-Speicher (Mediathek-API folgt).');
-    return Promise.resolve({
-      data: [...sessionKbItems],
-      hasMore: false,
-      nextCursor: null,
+async function pool(items, limit, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (i < items.length) await fn(items[i++]);
     });
-  },
-  get: (id) => {
-    const found = sessionKbItems.find((entry) => entry.id === id);
-    if (!found) {
-      return Promise.reject(new Error(`Eintrag "${id}" nicht im Sitzungs-Speicher gefunden.`));
-    }
-    return Promise.resolve(found);
-  },
-  save: (nameOrItem, content, options = {}) => {
-    warnOnce('[Fotissimo] "kb.save" speichert im Stub noch fluechtig im Browser-RAM.');
-    saveCounter += 1;
-    const now = new Date().toISOString();
-    const isObjectArg =
-      typeof nameOrItem === "object" &&
-      nameOrItem !== null &&
-      content === undefined;
+    await Promise.all(workers);
+}
 
-    const mime = isObjectArg
-      ? nameOrItem.mime_type || nameOrItem.mimeType || "application/octet-stream"
-      : options.mimeType || (content && content.type) || "application/octet-stream";
-
-    const savedRecord = isObjectArg
-      ? {
-          ...nameOrItem,
-          id: nameOrItem.id || `local-${Date.now().toString(36)}-${saveCounter}`,
-          mime_type: mime,
-          mimeType: mime,
-          created_at: nameOrItem.created_at || now,
-          createdAt: nameOrItem.createdAt || now,
-        }
-      : {
-          id: options.id || `local-${Date.now().toString(36)}-${saveCounter}`,
-          name: String(nameOrItem || `file-${saveCounter}`),
-          mime_type: mime,
-          mimeType: mime,
-          metadata: options.metadata || {},
-          size: (content && content.size) || 0,
-          created_at: now,
-          createdAt: now,
-        };
-
-    const existingIndex = sessionKbItems.findIndex(
-      (entry) => entry.name === savedRecord.name && savedRecord.name.startsWith("fotissimo-hide-")
+export function managedWithThumb(d) {
+    const md = d?.metadata || {};
+    const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
+    const hasValidThumb = typeof md.thumb === 'string' && (
+        md.thumb.startsWith('data:') ||
+        md.thumb.startsWith('https://') ||
+        md.thumb.startsWith('http://') ||
+        md.thumb.startsWith('/')
     );
-    if (existingIndex !== -1) {
-      sessionKbItems[existingIndex] = savedRecord;
-    } else {
-      sessionKbItems.unshift(savedRecord);
+    return hasValidSource && md.kind !== 'hide' && hasValidThumb;
+}
+
+export function buildFromDetail(d, spaceId) {
+    const md = d.metadata || {};
+    const fm = md.fileMeta || {};
+    const createdAt = md.uploadedAt || d.updated_at || d.created_at;
+    const remoteUrl = d.url || md.s3Url || md.url || null;
+    return {
+        id: `kb-${d.id}`, kbId: d.id,
+        kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
+        title: md.title || d.title || d.name,
+        dateIso: fm.dateTaken || createdAt,
+        ratio: fm.width && fm.height ? fm.width / fm.height : 1,
+        place: md.place || '', people: Array.isArray(md.people) ? md.people : [], tags: [],
+        favorite: false,
+        src: remoteUrl || md.thumb || null,
+        thumb: md.thumb || remoteUrl,
+        kbHref: remoteUrl || (spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null),
+        uploadedBy: md.uploadedBy || '', uploadedById: md.uploadedById || null,
+        uploadedAt: md.uploadedAt || null, createdAt,
+        aiTags: md.aiTags || [], aiCaption: md.aiCaption || '', aiText: md.aiText || '',
+        meta: fm, history: [],
+    };
+}
+
+export function compactOverlay(overlay, hiddenKbIds, budget = 60000) {
+    const out = {};
+    for (const [id, v] of Object.entries(overlay)) {
+        if (hiddenKbIds.has(id.replace(/^kb-/, ''))) continue;
+        const next = { ...v };
+        if (next.aiText) next.aiText = next.aiText.slice(0, 400);
+        if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
+        if (next.history) next.history = next.history.slice(-8);
+        out[id] = next;
     }
+    const size = () => JSON.stringify(out).length;
+    if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
+    if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
+    return out;
+}
 
-    return Promise.resolve(savedRecord);
-  },
-  delete: (id) => {
-    warnOnce('[Fotissimo] "kb.delete" loescht im Stub nur aus dem fluechtigen Sitzungs-Speicher.');
-    const index = sessionKbItems.findIndex((entry) => entry.id === id);
-    if (index !== -1) sessionKbItems.splice(index, 1);
-    return Promise.resolve({ ok: true, id });
-  },
-});
+export default function useLibrary() {
+    const [me, setMe] = useState(null);
+    const [spaceId, setSpaceId] = useState(null);
+    const [session, setSession] = useState([]);
+    const [details, setDetails] = useState({});
+    const [candidates, setCandidates] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [backgroundDone, setBackgroundDone] = useState(false);
+    const [error, setError] = useState(null);
+    const [kbHidden, setKbHidden] = useState({ ids: [], before: null });
+    const [favIds, setFavIds] = usePersisted('favIds', [], unionIds);
+    const [hiddenIds, setHiddenIds] = usePersisted('hiddenIds', [], unionIds);
+    const [hiddenBefore, setHiddenBefore] = usePersisted('hiddenBefore', null, maxIso);
+    const [overlay, setOverlay] = usePersisted('photoMeta', {}, mergeObj);
+    const tried = useRef(new Set());
+    const spaceRef = useRef(null);
 
-export const user = guardedProxy("user", {
-  me: async () => {
-    try {
-      await processAuthHashIfPresent();
-      const data = await apiRequest("/auth/me", { method: "GET" });
-      const u = (data && data.user) || data;
-      if (u && (u.id || u.email)) {
-        return {
-          id: u.id,
-          name: u.displayName || u.display_name || u.name || u.email.split("@")[0],
-          email: u.email,
-          role: u.role || "user",
-          authenticated: true,
+    const hydrate = useCallback(async (rows, limit) => {
+        const todo = rows.filter(r => !tried.current.has(r.id));
+        todo.forEach(r => tried.current.add(r.id));
+        let buffer = {};
+        let n = 0;
+        const flush = () => {
+            const b = buffer;
+            buffer = {};
+            if (Object.keys(b).length) setDetails(prev => ({ ...prev, ...b }));
         };
-      }
-      return { ...GUEST_USER };
-    } catch (err) {
-      if (err && err.status === 401) {
-        return { ...GUEST_USER };
-      }
-      console.warn("[Fotissimo] /auth/me nicht erreichbar, nutze Gastmodus:", err);
-      return { ...GUEST_USER };
-    }
-  },
-  register: ({ email, displayName }) =>
-    apiRequest("/auth/register", {
-      method: "POST",
-      body: { email, displayName },
-    }),
-  confirm: ({ token }) =>
-    apiRequest("/auth/confirm", {
-      method: "POST",
-      body: { token: extractTokenOrCode(token) },
-    }),
-  requestLogin: (arg) => {
-    const rawEmail = typeof arg === "object" && arg !== null ? arg.email : arg;
-    const cleanEmail = String(rawEmail || "").trim().toLowerCase();
-    try {
-      if (cleanEmail && typeof window !== "undefined" && window.sessionStorage) {
-        window.sessionStorage.setItem(PENDING_EMAIL_KEY, cleanEmail);
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return apiRequest("/auth/login/request", {
-      method: "POST",
-      body: { email: cleanEmail },
-    });
-  },
-  verifyLogin: async (arg, emailArg) => {
-    const rawToken =
-      typeof arg === "object" && arg !== null
-        ? arg.tokenOrCode || arg.token || arg.code
-        : arg;
-    const rawEmail =
-      typeof arg === "object" && arg !== null ? arg.email : emailArg;
-
-    const cleanToken = extractTokenOrCode(rawToken);
-    let cleanEmail = String(rawEmail || "").trim().toLowerCase();
-
-    if (!cleanEmail) {
-      try {
-        if (typeof window !== "undefined" && window.sessionStorage) {
-          cleanEmail = window.sessionStorage.getItem(PENDING_EMAIL_KEY) || "";
-        }
-      } catch {
-        // ignore storage errors
-      }
-    }
-
-    const isSixDigitCode = /^\d{6}$/.test(cleanToken);
-
-    try {
-      return await apiRequest("/auth/login/verify", {
-        method: "POST",
-        body: {
-          token: cleanToken,
-          code: cleanToken,
-          ...(cleanEmail ? { email: cleanEmail } : {}),
-        },
-      });
-    } catch (firstErr) {
-      // Bei 6-stelligem Zahlencode niemals auf /auth/confirm ausweichen
-      if (isSixDigitCode || cleanToken.length <= 10) {
-        throw firstErr;
-      }
-      try {
-        return await apiRequest("/auth/confirm", {
-          method: "POST",
-          body: { token: cleanToken },
+        await pool(todo, limit, async r => {
+            try {
+                const d = await kb.get(r.id);
+                if (managedWithThumb(d)) { const e = buildFromDetail(d, spaceRef.current); buffer[e.id] = e; }
+            } catch (e) {
+                tried.current.delete(r.id);
+                console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
+            }
+            if (++n % 8 === 0) flush();
         });
-      } catch {
-        throw firstErr;
-      }
-    }
-  },
-  logout: () =>
-    apiRequest("/auth/logout", {
-      method: "POST",
-    }),
-});
+        flush();
+    }, []);
 
-export const ai = guardedProxy("ai");
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            try {
+                const [info, sid] = await Promise.all([user.me(), getSpaceId().catch(() => null)]);
+                if (!alive) return;
+                spaceRef.current = sid;
+                setMe(info);
+                setSpaceId(sid);
+                const rows = [];
+                let cursor = null;
+                do {
+                    const page = await kb.search('', { limit: 100, cursor });
+                    rows.push(...(page.data || []));
+                    cursor = page.hasMore ? page.nextCursor : null;
+                } while (cursor && rows.length < 5000);
 
-export const ready = Object.assign(() => Promise.resolve(), {
-  then: (res, rej) => Promise.resolve().then(res, rej),
-});
+                if (info?.id) {
+                    const prefix = `fotissimo-hide-${info.id}-`;
+                    const ids = new Set();
+                    let before = null;
+                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
+                        const md = (await kb.get(m.id)).metadata || {};
+                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
+                        (md.ids || []).forEach(x => ids.add(x));
+                        before = maxIso(before, md.before);
+                    });
+                    if (!alive) return;
+                    setKbHidden({ ids: [...ids], before });
+                }
 
-export const getSpaceId = () => Promise.resolve(null);
+                const cands = rows
+                    .filter(r => /^(image|video)\//.test(r.mime_type || ''))
+                    .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
+                setCandidates(cands);
+                await ready;
+                const storedFavs = store.get('favIds', []);
+                const fav = new Set(Array.isArray(storedFavs) ? storedFavs : []);
+                const weekAgo = Date.now() - 7 * 864e5;
+                const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
+                await hydrate(prio, 4);
+                if (!alive) return;
+                setLoading(false);
+                await hydrate(cands, 2);
+                if (alive) setBackgroundDone(true);
+            } catch (e) {
+                if (alive) { setError(e); setLoading(false); setBackgroundDone(true); }
+            }
+        })();
+        return () => { alive = false; };
+    }, [hydrate]);
+
+    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
+    const cutoff = maxIso(hiddenBefore, kbHidden.before);
+
+    const photos = useMemo(() => {
+        const map = new Map();
+        session.forEach(e => map.set(e.id, e));
+        Object.values(details).forEach(e => { if (!map.has(e.id)) map.set(e.id, e); });
+        const fav = new Set(favIds);
+        return [...map.values()]
+            .filter(e => !(hiddenSet.has(e.kbId) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
+            .map(e => ({ ...e, ...(overlay[e.id] || {}), favorite: fav.has(e.id) }))
+            .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+
+    const usedBytes = useMemo(() => photos.reduce((s, p) => s + (Number(p.meta?.fileSize) || 0), 0), [photos]);
+
+    const addPhotos = useCallback(entries => {
+        setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
+    }, []);
+
+    const toggleFavorite = useCallback(id => {
+        setFavIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+    }, [setFavIds]);
+
+    const updateEntry = useCallback((id, patch) => {
+        setOverlay(prev => compactOverlay({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }, hiddenSet));
+    }, [setOverlay, hiddenSet]);
+
+    const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
+        if (!me?.id) return;
+        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
+            mimeType: 'application/json',
+            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
+        });
+    }, [me]);
+
+    const hide = useCallback(async kbIds => {
+        if (!kbIds.length) return;
+        setHiddenIds(prev => [...new Set([...prev, ...kbIds])]);
+        setOverlay(prev => compactOverlay(prev, new Set(kbIds)));
+        try {
+            await writeHideMarker({ ids: kbIds });
+        } catch (e) {
+            toast.error('Ausblenden nur in diesem Browser gespeichert', { description: e?.message });
+        }
+    }, [setHiddenIds, setOverlay, writeHideMarker]);
+
+    const resetAll = useCallback(async () => {
+        const now = new Date().toISOString();
+        setHiddenBefore(now);
+        try {
+            await writeHideMarker({ before: now });
+            toast.success('Galerie für dich zurückgesetzt');
+        } catch (e) {
+            toast.error('Zurücksetzen nur in diesem Browser gespeichert', { description: e?.message });
+        }
+    }, [setHiddenBefore, writeHideMarker]);
+
+    const ensureMore = useCallback((count = 24) => {
+        const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
+        if (next.length) hydrate(next, 4);
+    }, [candidates, hydrate]);
+
+    return {
+        me, spaceId, photos, loading, backgroundDone, error, usedBytes,
+        addPhotos, toggleFavorite, updateEntry, hide, resetAll, ensureMore,
+    };
+}
