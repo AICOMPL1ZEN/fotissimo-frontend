@@ -30,13 +30,39 @@ const TITLES = { photos: 'Fotos', videos: 'Videos', favorites: 'Favoriten' };
 
 function useHashRoute(def) {
     const [page, setPage] = useState(location.hash.slice(1) || def);
-    useEffect(() => {
-        const on = () => setPage(location.hash.slice(1) || def);
-        window.addEventListener('hashchange', on);
-        return () => window.removeEventListener('hashchange', on);
-    }, [def]);
-    return page;
-}
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const confirmToken = params.get('confirm') || params.get('confirmToken');
+    const loginToken = params.get('loginToken') || params.get('login');
+    const genericToken = params.get('token');
+    const token = confirmToken || loginToken || genericToken;
+    if (!token || linkHandled) return;
+    linkHandled = true;
+    const email = params.get('email') || '';
+    const attempts = confirmToken ? ['confirm'] : loginToken ? ['login'] : ['confirm', 'login'];
+
+    (async () => {
+        try {
+            let ok = false, lastErr;
+            for (const kind of attempts) {
+                try {
+                    if (kind === 'confirm') await authSdk.confirm({ token });
+                    else await authSdk.verifyLogin({ email, tokenOrCode: token });
+                    ok = true; break;
+                } catch (e) { lastErr = e; }
+            }
+            if (!ok) throw lastErr;
+            const me = await authSdk.me(true);
+            if (!me) throw new Error('Link akzeptiert, aber keine Session erkannt (Cookie).');
+            toast.success('Erfolgreich angemeldet!');
+            window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+            setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            toast.error('Link ungültig oder abgelaufen', { description: err?.message });
+        }
+    })();
+}, []);
+
 
 export default function App() {
     const page = useHashRoute('photos');
@@ -176,7 +202,7 @@ const isAuthenticated = !!authUser;
         const cur = byId.get(id);
         if (!cur) return;
         const at = new Date().toISOString();
-        const by = lib.me?.name || lib.me?.email || 'Unbekannt';
+        const by = authUser?.name|| auth.me?.email || 'Unbekannt';
         const changes = Object.keys(patch)
             .filter(f => FIELD_LABELS[f] && JSON.stringify(cur[f] ?? '') !== JSON.stringify(patch[f] ?? ''))
             .map(f => ({ field: f, label: FIELD_LABELS[f], from: cur[f] ?? '', to: patch[f] ?? '', at, by }));
@@ -383,22 +409,40 @@ const isAuthenticated = !!authUser;
                         </div>
 
                         <form onSubmit={handleAuthSubmit} className="space-y-4">
-                            {(authMode === 'login' || authMode === 'register' || authMode === 'verify') && (
-                                <div className="space-y-1.5">
-                                    <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
-                                    <div className="relative">
-                                        <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
-                                        <input
-                                            type="email"
-                                            required
-                                            value={authEmail}
-                                            onChange={e => setAuthEmail(e.target.value)}
-                                            placeholder="name@firma.de"
-                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                        />
-                                    </div>
-                                </div>
-                            )}
+                        async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setAuthBusy(true);
+    const email = authEmail.trim();
+    try {
+        if (authMode === 'login') {
+            await authSdk.requestLogin({ email });
+            toast.success('Anmeldecode gesendet', { description: `Bitte prüfe das Postfach von ${email}.` });
+            setAuthMode('verify');
+        } else if (authMode === 'register') {
+            await authSdk.register({ email, name: authName.trim() });
+            toast.success('Registrierung gestartet', { description: 'Bitte klicke den Link in der E-Mail oder gib den Token ein.' });
+            setAuthMode('confirm');
+        } else {
+            if (authMode === 'verify') {
+                if (!email) throw new Error('Bitte E-Mail-Adresse eingeben.');
+                await authSdk.verifyLogin({ email, tokenOrCode: authCode.trim() });
+            } else {
+                await authSdk.confirm({ token: authCode.trim() });
+            }
+            const me = await authSdk.me(true);
+            console.log('[auth] me nach Login:', me);
+            if (!me) throw new Error('Code akzeptiert, aber keine Session erkannt (Cookie wird nicht gesetzt oder nicht gesendet).');
+            toast.success('Erfolgreich angemeldet!');
+            setAuthOpen(false);
+            window.location.reload();
+        }
+    } catch (err) {
+        toast.error('Anmeldung fehlgeschlagen', { description: err?.message || 'Bitte Eingaben prüfen.' });
+    } finally {
+        setAuthBusy(false);
+    }
+}
+
 
                             {authMode === 'register' && (
                                 <div className="space-y-1.5">
