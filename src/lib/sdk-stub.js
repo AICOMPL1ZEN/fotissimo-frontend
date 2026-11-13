@@ -147,15 +147,30 @@ export async function getSpaceId() {
   return "fotissimo-local-space";
 }
 
+function normalizeEmailInput(emailOrPayload) {
+  if (!emailOrPayload) return "";
+  if (typeof emailOrPayload === "string") return emailOrPayload.trim().toLowerCase();
+  if (typeof emailOrPayload === "object" && typeof emailOrPayload.email === "string") {
+    return emailOrPayload.email.trim().toLowerCase();
+  }
+  return "";
+}
+
 export const auth = {
-  async register({ email, name }) {
+  async register(payload) {
+    const email = normalizeEmailInput(payload);
+    const name = (payload && typeof payload === "object" && payload.name) ? String(payload.name).trim() : "";
     return await apiRequest("/auth/register", {
       method: "POST",
       body: { email, name },
     });
   },
 
-  async confirmAccount(rawToken) {
+  async confirmAccount(rawInput) {
+    const rawToken =
+      typeof rawInput === "object" && rawInput !== null
+        ? rawInput.token || rawInput.code || ""
+        : rawInput;
     const token = extractTokenOrCode(rawToken);
     const res = await apiRequest(`/auth/confirm?token=${encodeURIComponent(token)}`, {
       method: "GET",
@@ -166,30 +181,51 @@ export const auth = {
     return res;
   },
 
-  async requestLogin(email) {
+  async requestLogin(emailOrPayload) {
+    const email = normalizeEmailInput(emailOrPayload);
+    if (!email) {
+      throw new Error("Bitte gib eine gültige E-Mail-Adresse ein.");
+    }
     return await apiRequest("/auth/login/request", {
       method: "POST",
       body: { email },
     });
   },
 
-  async verifyLogin({ email, codeOrToken }) {
-    const cleaned = extractTokenOrCode(codeOrToken);
+  async sendCode(emailOrPayload) {
+    return await this.requestLogin(emailOrPayload);
+  },
+
+  async verifyLogin(payload, maybeCode) {
+    const email =
+      typeof payload === "string"
+        ? payload.trim().toLowerCase()
+        : normalizeEmailInput(payload);
+    const rawCode =
+      typeof payload === "string"
+        ? maybeCode
+        : (payload && (payload.codeOrToken || payload.code || payload.token || ""));
+
+    const cleaned = extractTokenOrCode(rawCode);
     if (!cleaned) {
       throw new Error("Bitte gib einen gültigen Code oder Login-Token ein.");
     }
 
     const isSixDigitCode = /^\d{6}$/.test(cleaned);
-    const payload = isSixDigitCode
-      ? { email: String(email || "").trim().toLowerCase(), code: cleaned, token: cleaned }
-      : { email: String(email || "").trim().toLowerCase(), token: cleaned, code: cleaned };
+    const body = isSixDigitCode
+      ? { email, code: cleaned, token: cleaned }
+      : { email, token: cleaned, code: cleaned };
 
     const res = await apiRequest("/auth/login/verify", {
       method: "POST",
-      body: payload,
+      body,
     });
     cachedUser = (res && res.user) || null;
     return res;
+  },
+
+  async verifyCode(payload, maybeCode) {
+    return await this.verifyLogin(payload, maybeCode);
   },
 
   async me(forceRefresh = false) {
@@ -219,14 +255,19 @@ export const auth = {
 };
 
 export const user = guardedProxy("user", {
-  me: async () => await auth.me(),
+  me: async (force) => await auth.me(force),
   get: async () => await auth.me(),
   current: async () => await auth.me(),
-  login: async (email) => await auth.requestLogin(email),
+  login: async (emailOrPayload) => await auth.requestLogin(emailOrPayload),
+  requestLogin: async (emailOrPayload) => await auth.requestLogin(emailOrPayload),
+  sendCode: async (emailOrPayload) => await auth.requestLogin(emailOrPayload),
   logout: async () => await auth.logout(),
   register: async (payload) => await auth.register(payload),
-  verify: async (payload) => await auth.verifyLogin(payload),
+  verify: async (payload, maybeCode) => await auth.verifyLogin(payload, maybeCode),
+  verifyLogin: async (payload, maybeCode) => await auth.verifyLogin(payload, maybeCode),
+  verifyCode: async (payload, maybeCode) => await auth.verifyLogin(payload, maybeCode),
   confirm: async (token) => await auth.confirmAccount(token),
+  confirmAccount: async (token) => await auth.confirmAccount(token),
 });
 
 export const store = guardedProxy("store", {
