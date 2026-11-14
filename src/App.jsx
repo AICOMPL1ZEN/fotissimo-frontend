@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Alert, AlertTitle, AlertDescription, Button, Skeleton } from '@shadcn/ui';
 import { toast } from 'sonner';
-import { ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, EyeOff, Upload, User, LogIn, LogOut, Mail, MailCheck } from 'lucide-react';
+import {
+    ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, Trash2,
+    Upload, User, LogOut, Mail, MailCheck, Sun, Moon, HelpCircle
+} from 'lucide-react';
 import TopBar from '@/components/TopBar.jsx';
 import Sidebar from '@/components/Sidebar.jsx';
 import PhotoGrid from '@/components/PhotoGrid.jsx';
@@ -27,6 +30,7 @@ import { user as authSdk } from '@/lib/sdk-stub.js';
 const mergeById = (s, c) => (Array.isArray(s) ? [...s, ...c.filter(a => !s.some(x => x.id === a.id))] : c);
 const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
 const TITLES = { photos: 'Fotos', videos: 'Videos', favorites: 'Favoriten' };
+const SIDEBAR_STORAGE_KEY = 'fotissimo-sidebar-collapsed';
 
 function useHashRoute(def) {
     const [page, setPage] = useState(location.hash.slice(1) || def);
@@ -41,47 +45,33 @@ function useHashRoute(def) {
 let linkHandled = false;
 
 export default function App() {
-    const page = useHashRoute('photos');
-    const lib = useLibrary();
     const { org, setOrg, dark, setDark } = useOrg();
-    const [albums, setAlbums] = usePersisted('albums', [], mergeById);
-    const [shares, setShares] = usePersisted('shares', {}, mergeObj);
-    const [privacyAck, setPrivacyAck, privacyLoaded] = usePersisted('privacyAck', false, (s, c) => s === true || c);
-    const [storeError, setStoreError] = useState(null);
-    const [query, setQuery] = useState('');
-    const [selected, setSelected] = useState(() => new Set());
-    const [viewer, setViewer] = useState(null);
-    const [uploadOpen, setUploadOpen] = useState(false);
     const [helpOpen, setHelpOpen] = useState(false);
-    const [pickerFor, setPickerFor] = useState(null);
-    const [shareItem, setShareItem] = useState(null);
-    const [confirm, setConfirm] = useState(null);
-    const [analyzing, setAnalyzing] = useState(false);
-    const [menuOpen, setMenuOpen] = useState(false);
 
-    // Auth-Modal State (passwortlos, nur Magic-Link)
-    const [authOpen, setAuthOpen] = useState(false);
+    // Auth-State: undefined = Session wird geprüft, null = nicht angemeldet, Objekt = angemeldet
+    const [authUser, setAuthUser] = useState(undefined);
     const [authMode, setAuthMode] = useState('login'); // 'login' | 'register' | 'sent'
     const [sentKind, setSentKind] = useState('login'); // 'login' | 'register'
     const [authEmail, setAuthEmail] = useState('');
     const [authName, setAuthName] = useState('');
     const [authBusy, setAuthBusy] = useState(false);
 
-    const [authUser, setAuthUser] = useState(undefined); // undefined = lädt, null = Gast
     useEffect(() => {
         authSdk.me(true).then(u => setAuthUser(u || null)).catch(() => setAuthUser(null));
     }, []);
-    const isAuthenticated = !!authUser;
-
-    useEffect(() => onStoreError(setStoreError), []);
-    useEffect(() => { setSelected(new Set()); setMenuOpen(false); }, [page]);
 
     // E-Mail-Links: Token im Fragment (#confirm=…, #login=…) oder in der Query (?confirm=…)
     useEffect(() => {
         if (linkHandled) return;
         const q = new URLSearchParams(window.location.search);
         const h = new URLSearchParams(window.location.hash.replace(/^#\/?/, ''));
-        const get = (...keys) => { for (const k of keys) { const v = h.get(k) || q.get(k); if (v) return v; } return ''; };
+        const get = (...keys) => {
+            for (const k of keys) {
+                const v = h.get(k) || q.get(k);
+                if (v) return v;
+            }
+            return '';
+        };
         const confirmToken = get('confirm', 'confirmToken');
         const loginToken = get('login', 'loginToken');
         const genericToken = get('token');
@@ -93,24 +83,28 @@ export default function App() {
 
         (async () => {
             try {
-                let ok = false, lastErr;
+                let ok = false;
+                let lastErr;
                 for (const kind of attempts) {
                     try {
                         if (kind === 'confirm') await authSdk.confirm({ token });
                         else await authSdk.verifyLogin({ email, tokenOrCode: token });
-                        ok = true; break;
-                    } catch (e) { lastErr = e; }
+                        ok = true;
+                        break;
+                    } catch (e) {
+                        lastErr = e;
+                    }
                 }
                 if (!ok) throw lastErr;
                 window.history.replaceState({}, document.title, window.location.pathname);
                 const me = await authSdk.me(true);
                 if (me) {
                     toast.success('Erfolgreich angemeldet!');
-                    setTimeout(() => window.location.reload(), 600);
+                    setAuthUser(me);
                 } else if (attempts[0] === 'confirm' || attempts.length > 1) {
                     toast.success('Konto bestätigt', { description: 'Fordere jetzt deinen Anmeldelink an.' });
                     setAuthMode('login');
-                    setAuthOpen(true);
+                    setAuthUser(null);
                 } else {
                     throw new Error('Link akzeptiert, aber keine Session erkannt (Cookie).');
                 }
@@ -120,11 +114,6 @@ export default function App() {
             }
         })();
     }, []);
-
-    function openAuth(mode) {
-        setAuthMode(mode);
-        setAuthOpen(true);
-    }
 
     async function sendLoginLink(email) {
         await authSdk.requestLogin({ email });
@@ -156,7 +145,9 @@ export default function App() {
         setAuthBusy(true);
         try {
             await sendLoginLink(authEmail.trim());
-            toast.success('Neuer Anmeldelink gesendet');
+            toast.success('Neuer Anmeldelink gesendet', {
+                description: 'Pro Minute wird höchstens ein Link verschickt.',
+            });
         } catch (err) {
             toast.error('Senden fehlgeschlagen', { description: err?.message });
         } finally {
@@ -167,12 +158,200 @@ export default function App() {
     async function handleLogout() {
         try {
             await authSdk.logout();
+            setAuthUser(null);
+            setAuthMode('login');
             toast.success('Abgemeldet');
-            window.location.reload();
         } catch (err) {
             toast.error('Abmelden fehlgeschlagen', { description: err?.message });
         }
     }
+
+    // 1. Session wird noch geprüft -> nichts aus der Bibliothek laden oder zeigen
+    if (authUser === undefined) {
+        return (
+            <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-4" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+                <div className="flex flex-col items-center gap-3 text-sm text-muted-foreground" role="status" aria-live="polite">
+                    <Logo className="h-8" alt="Fotissimo" />
+                    <span>Anmeldung wird geprüft…</span>
+                </div>
+            </div>
+        );
+    }
+
+    // 2. Nicht angemeldet -> ausschließlich Anmelde-/Registrierungsseite zeigen
+    if (!authUser) {
+        return (
+            <div className="min-h-screen bg-background text-foreground flex flex-col justify-between" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+                <header className="border-b border-border px-4 md:px-6 py-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                        <Logo className="h-7" alt="Fotissimo" />
+                        <span className="font-bold text-base text-foreground">{org?.name || 'Fotissimo'}</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon" onClick={() => setDark(d => !d)} aria-label="Darstellung wechseln">
+                            {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                        </Button>
+                        <Button variant="ghost" size="icon" onClick={() => setHelpOpen(true)} aria-label="Hilfe">
+                            <HelpCircle className="w-4 h-4" />
+                        </Button>
+                    </div>
+                </header>
+
+                <main className="flex-1 flex items-center justify-center p-4">
+                    <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl space-y-5">
+                        <div className="space-y-1">
+                            <h1 className="text-xl font-bold text-foreground">
+                                {authMode === 'login' && 'Bei Fotissimo anmelden'}
+                                {authMode === 'register' && 'Neues Konto registrieren'}
+                                {authMode === 'sent' && 'Prüfe dein Postfach'}
+                            </h1>
+                            <p className="text-xs text-muted-foreground">
+                                {authMode === 'login' && 'Die Mediathek ist geschützt. Bitte melde dich per E-Mail-Link an.'}
+                                {authMode === 'register' && 'Erstelle ein Konto, um auf die gemeinsame Mediathek zuzugreifen.'}
+                                {authMode === 'sent' && 'Pro Minute wird höchstens ein Link verschickt.'}
+                            </p>
+                        </div>
+
+                        {authMode === 'sent' ? (
+                            <div className="space-y-4">
+                                <div className="flex items-start gap-3 rounded-md bg-muted p-4">
+                                    <MailCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden />
+                                    <div className="text-sm text-foreground space-y-2">
+                                        <p>
+                                            {sentKind === 'register'
+                                                ? <>Wir haben einen Bestätigungslink an <strong>{authEmail.trim()}</strong> geschickt.</>
+                                                : <>Wir haben einen Anmeldelink an <strong>{authEmail.trim()}</strong> geschickt.</>}
+                                        </p>
+                                        <p className="text-muted-foreground">
+                                            Öffne den Link auf <strong>diesem Gerät</strong> im selben Browser. Auf einem anderen Gerät wirst du dort angemeldet, nicht hier.
+                                        </p>
+                                    </div>
+                                </div>
+                                {sentKind === 'login' && (
+                                    <div className="flex items-center justify-end">
+                                        <Button type="button" variant="outline" disabled={authBusy} onClick={handleResend}>
+                                            {authBusy ? 'Bitte warten…' : 'Link erneut senden'}
+                                        </Button>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <form onSubmit={handleAuthSubmit} className="space-y-4">
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
+                                    <div className="relative">
+                                        <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
+                                        <input
+                                            type="email"
+                                            required
+                                            autoFocus
+                                            value={authEmail}
+                                            onChange={e => setAuthEmail(e.target.value)}
+                                            placeholder="name@firma.de"
+                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                        />
+                                    </div>
+                                </div>
+
+                                {authMode === 'register' && (
+                                    <div className="space-y-1.5">
+                                        <label className="block text-xs font-semibold text-foreground">Vorname / Anzeigename</label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={authName}
+                                            onChange={e => setAuthName(e.target.value)}
+                                            placeholder="z. B. Boris"
+                                            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                        />
+                                    </div>
+                                )}
+
+                                <Button type="submit" className="w-full" disabled={authBusy}>
+                                    {authBusy ? 'Bitte warten…' : authMode === 'login' ? 'Anmeldelink senden' : 'Registrieren'}
+                                </Button>
+                            </form>
+                        )}
+
+                        <div className="border-t border-border pt-3 flex items-center justify-between text-xs text-muted-foreground">
+                            {authMode === 'login' && (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('register')}>
+                                    Noch kein Konto? Registrieren
+                                </button>
+                            )}
+                            {authMode === 'register' && (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
+                                    Schon ein Konto? Anmelden
+                                </button>
+                            )}
+                            {authMode === 'sent' && (
+                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
+                                    Andere E-Mail-Adresse verwenden
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </main>
+
+                <footer className="border-t border-border py-4 px-4 flex items-center justify-center gap-3 text-xs text-muted-foreground">
+                    <Logo className="h-6" alt="" />
+                    <span>Fotissimo · AI COMPL1ZEN UG</span>
+                </footer>
+
+                <HelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+            </div>
+        );
+    }
+
+    // 3. Angemeldet -> erst jetzt Bibliothek mounten
+    return (
+        <AuthenticatedApp
+            authUser={authUser}
+            onLogout={handleLogout}
+            org={org}
+            setOrg={setOrg}
+            dark={dark}
+            setDark={setDark}
+            helpOpen={helpOpen}
+            setHelpOpen={setHelpOpen}
+        />
+    );
+}
+
+function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, helpOpen, setHelpOpen }) {
+    const page = useHashRoute('photos');
+    const lib = useLibrary();
+    const [albums, setAlbums] = usePersisted('albums', [], mergeById);
+    const [shares, setShares] = usePersisted('shares', {}, mergeObj);
+    const [privacyAck, setPrivacyAck, privacyLoaded] = usePersisted('privacyAck', false, (s, c) => s === true || c);
+    const [storeError, setStoreError] = useState(null);
+    const [query, setQuery] = useState('');
+    const [selected, setSelected] = useState(() => new Set());
+    const [viewer, setViewer] = useState(null);
+    const [uploadOpen, setUploadOpen] = useState(false);
+    const [pickerFor, setPickerFor] = useState(null);
+    const [shareItem, setShareItem] = useState(null);
+    const [confirm, setConfirm] = useState(null);
+    const [analyzing, setAnalyzing] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+        try {
+            return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+        } catch {
+            return false;
+        }
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+        } catch {
+            /* localStorage nicht verfügbar */
+        }
+    }, [sidebarCollapsed]);
+
+    useEffect(() => onStoreError(setStoreError), []);
+    useEffect(() => { setSelected(new Set()); setMenuOpen(false); }, [page]);
 
     const byId = useMemo(() => new Map(lib.photos.map(p => [p.id, p])), [lib.photos]);
     const index = useMemo(() => buildIndex(lib.photos), [lib.photos]);
@@ -194,9 +373,15 @@ export default function App() {
     }), []);
 
     const renderGrid = (list, empty, extra = {}) => (
-        <PhotoGrid items={list} selected={selected} onToggleSelect={toggleSelect} onToggleFav={lib.toggleFavorite}
+        <PhotoGrid
+            items={list}
+            selected={selected}
+            onToggleSelect={toggleSelect}
+            onToggleFav={lib.toggleFavorite}
             onOpen={id => setViewer({ ids: list.map(p => p.id), index: list.findIndex(p => p.id === id) })}
-            empty={empty} {...extra} />
+            empty={empty}
+            {...extra}
+        />
     );
 
     function updatePhoto(id, patch) {
@@ -230,6 +415,7 @@ export default function App() {
         setAlbums(prev => [...prev, a]);
         return a;
     };
+
     const addToAlbum = (id, ids) => {
         setAlbums(prev => prev.map(a => (a.id === id ? { ...a, photoIds: [...new Set([...a.photoIds, ...ids])] } : a)));
         toast.success(`Zum Album „${albums.find(a => a.id === id)?.name || 'Neues Album'}“ hinzugefügt`);
@@ -237,22 +423,41 @@ export default function App() {
         setSelected(new Set());
     };
 
-    const askHide = ids => setConfirm({
-        title: `${ids.length === 1 ? 'Element' : `${ids.length} Elemente`} für dich ausblenden?`,
-        description: 'Ausgeblendete Elemente verschwinden für dich auf allen Geräten. Für andere Mitglieder bleiben sie sichtbar, die Datei wird nicht gelöscht.',
-        label: 'Ausblenden',
-        action: () => {
-            lib.hide(ids.map(id => byId.get(id)?.kbId).filter(Boolean));
-            setSelected(new Set());
-            setViewer(null);
-            toast.success('Ausgeblendet');
-        },
-    });
+    // Unwiderrufliches Löschen mit expliziter Sicherheitsabfrage ("Bist du sicher?")
+    const askDelete = ids => {
+        const items = ids.map(id => byId.get(id)).filter(Boolean);
+        if (!items.length) return;
+        const singleTitle = items.length === 1 ? (items[0].title || items[0].filename || 'dieses Element') : null;
+        setConfirm({
+            title: items.length === 1
+                ? `„${singleTitle}“ unwiderruflich löschen?`
+                : `${items.length} Elemente unwiderruflich löschen?`,
+            description: 'Bist du sicher? Die Auswahl wird dauerhaft aus der Mediathek und aus allen Alben entfernt. Diese Aktion kann nicht rückgängig gemacht werden.',
+            label: 'Ja, endgültig löschen',
+            action: async () => {
+                const kbIds = items.map(x => x.kbId || x.id).filter(Boolean);
+                const idSet = new Set(ids);
+                if (typeof lib.remove === 'function') {
+                    await lib.remove(kbIds, ids);
+                } else {
+                    await lib.hide(kbIds);
+                }
+                setAlbums(prev => prev.map(a => ({ ...a, photoIds: a.photoIds.filter(pid => !idSet.has(pid)) })));
+                setSelected(new Set());
+                setViewer(null);
+                toast.success(items.length === 1 ? 'Endgültig gelöscht' : `${items.length} Elemente endgültig gelöscht`);
+            },
+        });
+    };
 
     async function downloadSelection() {
         const list = [...selected].map(id => byId.get(id)).filter(Boolean);
         const n = await downloadMany(list);
-        if (n < list.length) toast.info(`${n} von ${list.length} heruntergeladen`, { description: 'Direkt möglich sind bis zu 5 Uploads aus dieser Sitzung. Ältere Originale lädst du über die Einzelansicht herunter.' });
+        if (n < list.length) {
+            toast.info(`${n} von ${list.length} heruntergeladen`, {
+                description: 'Direkt möglich sind bis zu 5 Uploads aus dieser Sitzung. Ältere Originale lädst du über die Einzelansicht herunter.',
+            });
+        }
     }
 
     const viewerItems = viewer ? viewer.ids.map(id => byId.get(id)).filter(Boolean) : [];
@@ -267,47 +472,54 @@ export default function App() {
                 {searching ? `Keine Treffer für „${query}“.` : page === 'favorites' ? 'Noch keine Favoriten. Markiere Fotos mit dem Stern.'
                     : page === 'videos' ? 'Noch keine Videos.' : 'Noch keine Fotos. Dein erster Upload ist danach für alle berechtigten Teammitglieder sichtbar.'}
             </p>
-            {!searching && page !== 'favorites' && <Button onClick={() => setUploadOpen(true)}><Upload className="w-4 h-4 mr-2" />Hochladen</Button>}
+            {!searching && page !== 'favorites' && (
+                <Button onClick={() => setUploadOpen(true)}>
+                    <Upload className="w-4 h-4 mr-2" />Hochladen
+                </Button>
+            )}
         </div>
     );
 
+    const displayName = authUser?.name || authUser?.email?.split('@')[0] || 'Nutzer';
+
     return (
-        <div className="min-h-screen bg-background text-foreground" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
-            <TopBar orgName={org.name} query={query} onQuery={setQuery} onUpload={() => setUploadOpen(true)}
-                dark={dark} onToggleDark={() => setDark(d => !d)} onHelp={() => setHelpOpen(true)}
-                menuOpen={menuOpen} onMenu={() => setMenuOpen(true)} />
-            <div className="md:flex">
-                <Sidebar page={page} usedBytes={lib.usedBytes} totalGb={CLOUD_TOTAL_GB} menuOpen={menuOpen} onMenuOpenChange={setMenuOpen} />
+        <div className="min-h-screen bg-background text-foreground flex flex-col" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+            <TopBar
+                orgName={org.name}
+                query={query}
+                onQuery={setQuery}
+                onUpload={() => setUploadOpen(true)}
+                dark={dark}
+                onToggleDark={() => setDark(d => !d)}
+                onHelp={() => setHelpOpen(true)}
+                menuOpen={menuOpen}
+                onMenu={() => setMenuOpen(o => !o)}
+                sidebarCollapsed={sidebarCollapsed}
+                onToggleSidebar={() => setSidebarCollapsed(c => !c)}
+            />
+            <div className="flex-1 md:flex">
+                <Sidebar
+                    page={page}
+                    usedBytes={lib.usedBytes}
+                    totalGb={CLOUD_TOTAL_GB}
+                    menuOpen={menuOpen}
+                    onMenuOpenChange={setMenuOpen}
+                    collapsed={sidebarCollapsed}
+                    onCollapsedChange={setSidebarCollapsed}
+                />
                 <main className="flex-1 min-w-0 px-4 md:px-6 py-6 space-y-5">
                     {/* Account- & Session-Statusleiste */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3.5 py-2 text-xs">
                         <div className="flex items-center gap-2 text-muted-foreground">
                             <User className="w-4 h-4 text-primary shrink-0" />
-                            {isAuthenticated ? (
-                                <span>
-                                    Angemeldet als <strong className="text-foreground">{authUser?.name}</strong> ({authUser?.email})
-                                </span>
-                            ) : (
-                                <span>
-                                    <strong className="text-foreground">Gastmodus</strong> · Melde dich an, um mit deinem Fotissimo-Konto zu arbeiten.
-                                </span>
-                            )}
+                            <span>
+                                Angemeldet als <strong className="text-foreground">{displayName}</strong> ({authUser?.email})
+                            </span>
                         </div>
                         <div className="flex items-center gap-2">
-                            {isAuthenticated ? (
-                                <Button size="sm" variant="outline" onClick={handleLogout}>
-                                    <LogOut className="w-3.5 h-3.5 mr-1.5" />Abmelden
-                                </Button>
-                            ) : (
-                                <>
-                                    <Button size="sm" variant="outline" onClick={() => openAuth('register')}>
-                                        Registrieren
-                                    </Button>
-                                    <Button size="sm" onClick={() => openAuth('login')}>
-                                        <LogIn className="w-3.5 h-3.5 mr-1.5" />Anmelden
-                                    </Button>
-                                </>
-                            )}
+                            <Button size="sm" variant="outline" onClick={onLogout}>
+                                <LogOut className="w-3.5 h-3.5 mr-1.5" />Abmelden
+                            </Button>
                         </div>
                     </div>
 
@@ -344,7 +556,9 @@ export default function App() {
                             <Button variant="ghost" size="sm" onClick={() => { [...selected].forEach(id => { if (!byId.get(id)?.favorite) lib.toggleFavorite(id); }); setSelected(new Set()); }}>
                                 <Star className="w-4 h-4 mr-1.5" />Favorit
                             </Button>
-                            <Button variant="ghost" size="sm" className="text-destructive" onClick={() => askHide([...selected])}><EyeOff className="w-4 h-4 mr-1.5" />Ausblenden</Button>
+                            <Button variant="ghost" size="sm" className="text-destructive" onClick={() => askDelete([...selected])}>
+                                <Trash2 className="w-4 h-4 mr-1.5" />Endgültig löschen
+                            </Button>
                         </div>
                     )}
 
@@ -367,12 +581,18 @@ export default function App() {
                             })}
                         </section>
                     ) : albumId ? (
-                        <AlbumDetail album={album} count={album ? album.photoIds.filter(id => byId.has(id)).length : 0}
-                            shared={shares[albumId] === 'all'} onShare={v => setShares(prev => ({ ...prev, [albumId]: v ? 'all' : 'none' }))}
+                        <AlbumDetail
+                            album={album}
+                            count={album ? album.photoIds.filter(id => byId.has(id)).length : 0}
+                            shared={shares[albumId] === 'all'}
+                            onShare={v => setShares(prev => ({ ...prev, [albumId]: v ? 'all' : 'none' }))}
                             onDelete={() => setConfirm({
-                                title: `Album „${album?.name}“ löschen?`, description: 'Die Fotos selbst bleiben erhalten.', label: 'Löschen',
+                                title: `Album „${album?.name}“ löschen?`,
+                                description: 'Bist du sicher? Das Album wird gelöscht, die Fotos selbst bleiben in der Mediathek erhalten.',
+                                label: 'Album löschen',
                                 action: () => { setAlbums(prev => prev.filter(a => a.id !== albumId)); location.hash = '#albums'; },
-                            })}>
+                            })}
+                        >
                             {album && renderGrid(album.photoIds.map(id => byId.get(id)).filter(Boolean),
                                 <p className="py-12 text-center text-sm text-muted-foreground">Dieses Album ist noch leer.</p>)}
                         </AlbumDetail>
@@ -383,8 +603,15 @@ export default function App() {
                     ) : page === 'people' ? (
                         <PeopleView me={lib.me} photos={lib.photos} onSearch={n => { setQuery(n); location.hash = '#photos'; }} />
                     ) : (
-                        <SettingsView org={org} setOrg={setOrg} dark={dark} setDark={setDark} onReset={lib.resetAll}
-                            usedBytes={lib.usedBytes} totalGb={CLOUD_TOTAL_GB} />
+                        <SettingsView
+                            org={org}
+                            setOrg={setOrg}
+                            dark={dark}
+                            setDark={setDark}
+                            onReset={lib.resetAll}
+                            usedBytes={lib.usedBytes}
+                            totalGb={CLOUD_TOTAL_GB}
+                        />
                     )}
                 </main>
             </div>
@@ -393,120 +620,48 @@ export default function App() {
                 <span>Fotissimo · AI COMPL1ZEN UG</span>
             </footer>
 
-            {/* Passwortlos-Login & Registrierung (nur Magic-Link) */}
-            {authOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setAuthOpen(false)}>
-                    <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl space-y-4" onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-between">
-                            <h2 className="text-lg font-bold text-foreground">
-                                {authMode === 'login' && 'Bei Fotissimo anmelden'}
-                                {authMode === 'register' && 'Neues Konto registrieren'}
-                                {authMode === 'sent' && 'Prüfe dein Postfach'}
-                            </h2>
-                            <button type="button" onClick={() => setAuthOpen(false)} className="text-muted-foreground hover:text-foreground" aria-label="Schließen">
-                                <X className="w-5 h-5" />
-                            </button>
-                        </div>
-
-                        {authMode === 'sent' ? (
-                            <div className="space-y-4">
-                                <div className="flex items-start gap-3 rounded-md bg-muted p-4">
-                                    <MailCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" aria-hidden />
-                                    <div className="text-sm text-foreground space-y-2">
-                                        <p>
-                                            {sentKind === 'register'
-                                                ? <>Wir haben einen Bestätigungslink an <strong>{authEmail.trim()}</strong> geschickt.</>
-                                                : <>Wir haben einen Anmeldelink an <strong>{authEmail.trim()}</strong> geschickt.</>}
-                                        </p>
-                                        <p className="text-muted-foreground">
-                                            Öffne den Link auf <strong>diesem Gerät</strong> im selben Browser. Auf einem anderen Gerät wirst du dort angemeldet, nicht hier.
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="flex items-center justify-end gap-2">
-                                    <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Schließen</Button>
-                                    {sentKind === 'login' && (
-                                        <Button type="button" variant="outline" disabled={authBusy} onClick={handleResend}>
-                                            {authBusy ? 'Bitte warten…' : 'Link erneut senden'}
-                                        </Button>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <form onSubmit={handleAuthSubmit} className="space-y-4">
-                                <div className="space-y-1.5">
-                                    <label className="block text-xs font-semibold text-foreground">E-Mail-Adresse</label>
-                                    <div className="relative">
-                                        <Mail className="w-4 h-4 text-muted-foreground absolute left-3 top-2.5" />
-                                        <input
-                                            type="email"
-                                            required
-                                            autoFocus
-                                            value={authEmail}
-                                            onChange={e => setAuthEmail(e.target.value)}
-                                            placeholder="name@firma.de"
-                                            className="w-full rounded-md border border-border bg-background pl-9 pr-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                        />
-                                    </div>
-                                </div>
-
-                                {authMode === 'register' && (
-                                    <div className="space-y-1.5">
-                                        <label className="block text-xs font-semibold text-foreground">Vorname / Anzeigename</label>
-                                        <input
-                                            type="text"
-                                            required
-                                            value={authName}
-                                            onChange={e => setAuthName(e.target.value)}
-                                            placeholder="z. B. Boris"
-                                            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                        />
-                                    </div>
-                                )}
-
-                                <div className="flex items-center justify-end gap-2 pt-2">
-                                    <Button type="button" variant="ghost" onClick={() => setAuthOpen(false)}>Abbrechen</Button>
-                                    <Button type="submit" disabled={authBusy}>
-                                        {authBusy ? 'Bitte warten…' : authMode === 'login' ? 'Anmeldelink senden' : 'Registrieren'}
-                                    </Button>
-                                </div>
-                            </form>
-                        )}
-
-                        <div className="border-t border-border pt-3 flex items-center justify-between text-xs text-muted-foreground">
-                            {authMode === 'login' && (
-                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('register')}>
-                                    Noch kein Konto? Registrieren
-                                </button>
-                            )}
-                            {authMode === 'register' && (
-                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
-                                    Schon ein Konto? Anmelden
-                                </button>
-                            )}
-                            {authMode === 'sent' && (
-                                <button type="button" className="underline hover:text-foreground" onClick={() => setAuthMode('login')}>
-                                    Andere E-Mail-Adresse verwenden
-                                </button>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
             {viewer && viewerItems.length > 0 && (
-                <Lightbox items={viewerItems} index={viewer.index} onIndex={i => setViewer(v => ({ ...v, index: i }))} onClose={() => setViewer(null)}
-                    onUpdate={updatePhoto} onToggleFav={lib.toggleFavorite} onHide={item => askHide([item.id])}
-                    onAnalyze={analyzePhoto} analyzing={analyzing} onAddToAlbum={item => setPickerFor([item.id])} onShare={setShareItem} />
+                <Lightbox
+                    items={viewerItems}
+                    index={viewer.index}
+                    onIndex={i => setViewer(v => ({ ...v, index: i }))}
+                    onClose={() => setViewer(null)}
+                    onUpdate={updatePhoto}
+                    onToggleFav={lib.toggleFavorite}
+                    onDelete={item => askDelete([item.id])}
+                    onHide={item => askDelete([item.id])}
+                    onAnalyze={analyzePhoto}
+                    analyzing={analyzing}
+                    onAddToAlbum={item => setPickerFor([item.id])}
+                    onShare={setShareItem}
+                />
             )}
             <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} me={lib.me} spaceId={lib.spaceId} onUploaded={lib.addPhotos} />
-            <AlbumPickerDialog open={!!pickerFor} onOpenChange={o => { if (!o) setPickerFor(null); }} albums={albums} count={pickerFor?.length || 0}
+            <AlbumPickerDialog
+                open={!!pickerFor}
+                onOpenChange={o => { if (!o) setPickerFor(null); }}
+                albums={albums}
+                count={pickerFor?.length || 0}
                 onPick={id => addToAlbum(id, pickerFor)}
-                onCreate={name => { const a = createAlbum(name); setAlbums(prev => prev.map(x => (x.id === a.id ? { ...x, photoIds: [...pickerFor] } : x))); toast.success(`Album „${name}“ angelegt`); setPickerFor(null); setSelected(new Set()); }} />
+                onCreate={name => {
+                    const a = createAlbum(name);
+                    setAlbums(prev => prev.map(x => (x.id === a.id ? { ...x, photoIds: [...pickerFor] } : x)));
+                    toast.success(`Album „${name}“ angelegt`);
+                    setPickerFor(null);
+                    setSelected(new Set());
+                }}
+            />
             <QrShare item={shareItem} onOpenChange={o => { if (!o) setShareItem(null); }} />
             <HelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
-            <ConfirmDialog open={!!confirm} onOpenChange={o => { if (!o) setConfirm(null); }} destructive
-                title={confirm?.title} description={confirm?.description} confirmLabel={confirm?.label} onConfirm={confirm?.action} />
+            <ConfirmDialog
+                open={!!confirm}
+                onOpenChange={o => { if (!o) setConfirm(null); }}
+                destructive
+                title={confirm?.title}
+                description={confirm?.description}
+                confirmLabel={confirm?.label}
+                onConfirm={confirm?.action}
+            />
         </div>
     );
 }
