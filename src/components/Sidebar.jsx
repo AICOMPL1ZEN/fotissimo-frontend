@@ -4,14 +4,20 @@ import './sidebar.css';
 const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
 const MOBILE_QUERY = '(max-width: 900px)';
 
+function canMatchMedia() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+}
+
 function useIsMobile() {
   const [mobile, setMobile] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches
+    () => canMatchMedia() && window.matchMedia(MOBILE_QUERY).matches
   );
 
   useEffect(() => {
+    if (!canMatchMedia()) return undefined;
     const mq = window.matchMedia(MOBILE_QUERY);
     const onChange = (e) => setMobile(e.matches);
+    setMobile(mq.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
@@ -23,6 +29,7 @@ function useIsMobile() {
  * Zustand der Sidebar.
  * Desktop: ein- und ausklappen (nur Icons), Zustand bleibt im Browser gespeichert.
  * Mobil: Off-Canvas-Schublade mit Abdunklung.
+ * Einmal in der Elternkomponente aufrufen und an Sidebar UND SidebarToggle übergeben.
  */
 export function useSidebarState() {
   const isMobile = useIsMobile();
@@ -65,6 +72,24 @@ export function useSidebarState() {
   };
 }
 
+/** Fallback, damit ein fehlendes state-Prop nicht die ganze App weiß werden lässt. */
+function useResolvedState(state, componentName) {
+  const fallback = useSidebarState();
+  const valid = state && typeof state === 'object' && typeof state.toggle === 'function';
+
+  useEffect(() => {
+    if (!valid) {
+      console.warn(
+        `[Fotissimo] ${componentName}: Prop "state" fehlt. ` +
+          'In der Elternkomponente const sidebar = useSidebarState(); aufrufen und ' +
+          'state={sidebar} an <Sidebar> und <SidebarToggle> übergeben.'
+      );
+    }
+  }, [valid, componentName]);
+
+  return valid ? state : fallback;
+}
+
 function MenuIcon(props) {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
@@ -88,16 +113,19 @@ function CloseIcon(props) {
 
 /** Button für den Header: auf dem Desktop ein- und ausklappen, mobil öffnen und schließen. */
 export function SidebarToggle({ state, controls = 'fx-sidebar' }) {
-  const expanded = state.isMobile ? state.mobileOpen : !state.collapsed;
+  const s = useResolvedState(state, 'SidebarToggle');
+  const expanded = s.isMobile ? s.mobileOpen : !s.collapsed;
+  const label = expanded ? 'Navigation einklappen' : 'Navigation ausklappen';
+
   return (
     <button
       type="button"
       className="fx-sidebar-toggle"
-      onClick={state.toggle}
+      onClick={s.toggle}
       aria-controls={controls}
       aria-expanded={expanded}
-      aria-label={expanded ? 'Navigation einklappen' : 'Navigation ausklappen'}
-      title={expanded ? 'Navigation einklappen' : 'Navigation ausklappen'}
+      aria-label={label}
+      title={label}
     >
       <MenuIcon />
     </button>
@@ -108,8 +136,15 @@ export function SidebarToggle({ state, controls = 'fx-sidebar' }) {
  * sections: [{ title: 'Bibliothek', items: [{ id: 'photos', label: 'Fotos', icon: IconComponent }] }]
  * footer: z. B. die Speicheranzeige. Wird im eingeklappten Zustand ausgeblendet.
  */
-export default function Sidebar({ state, sections, activeId, onSelect, footer, id = 'fx-sidebar' }) {
-  const { isMobile, collapsed, mobileOpen, close } = state;
+export default function Sidebar({
+  state,
+  sections = [],
+  activeId,
+  onSelect = () => {},
+  footer,
+  id = 'fx-sidebar',
+}) {
+  const { isMobile, collapsed, mobileOpen, close } = useResolvedState(state, 'Sidebar');
   const closeRef = useRef(null);
 
   useEffect(() => {
@@ -159,11 +194,11 @@ export default function Sidebar({ state, sections, activeId, onSelect, footer, i
         )}
 
         <div className="fx-sidebar-scroll">
-          {sections.map((section) => (
+          {(Array.isArray(sections) ? sections : []).map((section) => (
             <div className="fx-sidebar-section" key={section.title}>
               <div className="fx-sidebar-heading">{section.title}</div>
               <ul className="fx-sidebar-list">
-                {section.items.map((item) => {
+                {(section.items ?? []).map((item) => {
                   const Icon = item.icon;
                   const active = item.id === activeId;
                   return (
