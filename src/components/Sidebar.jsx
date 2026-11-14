@@ -1,231 +1,236 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import './sidebar.css';
+import React, { useEffect, useState } from 'react';
+import {
+    Image, Film, Star, FolderHeart, Share2, Users, Settings,
+    PanelLeftClose, PanelLeftOpen, X, HardDrive
+} from 'lucide-react';
 
 const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
-const MOBILE_QUERY = '(max-width: 900px)';
 
-function canMatchMedia() {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+const NAV_SECTIONS = [
+    {
+        title: 'Bibliothek',
+        items: [
+            { id: 'photos', label: 'Fotos', icon: Image },
+            { id: 'videos', label: 'Videos', icon: Film },
+            { id: 'favorites', label: 'Favoriten', icon: Star },
+        ],
+    },
+    {
+        title: 'Sammlungen',
+        items: [
+            { id: 'albums', label: 'Alben', icon: FolderHeart },
+            { id: 'shared', label: 'Geteilt', icon: Share2 },
+            { id: 'people', label: 'Personen', icon: Users },
+        ],
+    },
+    {
+        title: 'System',
+        items: [
+            { id: 'settings', label: 'Einstellungen', icon: Settings },
+        ],
+    },
+];
+
+function formatStorage(bytes = 0) {
+    if (!bytes || bytes <= 0) return '0 MB';
+    const mb = bytes / (1024 * 1024);
+    if (mb < 1024) return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
+    return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-function useIsMobile() {
-  const [mobile, setMobile] = useState(
-    () => canMatchMedia() && window.matchMedia(MOBILE_QUERY).matches
-  );
-
-  useEffect(() => {
-    if (!canMatchMedia()) return undefined;
-    const mq = window.matchMedia(MOBILE_QUERY);
-    const onChange = (e) => setMobile(e.matches);
-    setMobile(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  return mobile;
-}
-
-/**
- * Zustand der Sidebar.
- * Desktop: ein- und ausklappen (nur Icons), Zustand bleibt im Browser gespeichert.
- * Mobil: Off-Canvas-Schublade mit Abdunklung.
- * Einmal in der Elternkomponente aufrufen und an Sidebar UND SidebarToggle übergeben.
- */
-export function useSidebarState() {
-  const isMobile = useIsMobile();
-
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0');
-    } catch {
-      /* Speicher nicht verfügbar: Zustand gilt nur für diese Sitzung */
-    }
-  }, [collapsed]);
-
-  useEffect(() => {
-    if (!isMobile) setMobileOpen(false);
-  }, [isMobile]);
-
-  const toggle = useCallback(() => {
-    if (isMobile) setMobileOpen((o) => !o);
-    else setCollapsed((c) => !c);
-  }, [isMobile]);
-
-  const close = useCallback(() => setMobileOpen(false), []);
-
-  return {
-    isMobile,
-    collapsed: !isMobile && collapsed,
-    mobileOpen,
-    toggle,
-    close,
-  };
-}
-
-/** Fallback, damit ein fehlendes state-Prop nicht die ganze App weiß werden lässt. */
-function useResolvedState(state, componentName) {
-  const fallback = useSidebarState();
-  const valid = state && typeof state === 'object' && typeof state.toggle === 'function';
-
-  useEffect(() => {
-    if (!valid) {
-      console.warn(
-        `[Fotissimo] ${componentName}: Prop "state" fehlt. ` +
-          'In der Elternkomponente const sidebar = useSidebarState(); aufrufen und ' +
-          'state={sidebar} an <Sidebar> und <SidebarToggle> übergeben.'
-      );
-    }
-  }, [valid, componentName]);
-
-  return valid ? state : fallback;
-}
-
-function MenuIcon(props) {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
-      <line x1="4" y1="6" x2="20" y2="6" />
-      <line x1="4" y1="12" x2="20" y2="12" />
-      <line x1="4" y1="18" x2="20" y2="18" />
-    </svg>
-  );
-}
-
-function CloseIcon(props) {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
-      <line x1="6" y1="6" x2="18" y2="18" />
-      <line x1="18" y1="6" x2="6" y2="18" />
-    </svg>
-  );
-}
-
-/** Button für den Header: auf dem Desktop ein- und ausklappen, mobil öffnen und schließen. */
-export function SidebarToggle({ state, controls = 'fx-sidebar' }) {
-  const s = useResolvedState(state, 'SidebarToggle');
-  const expanded = s.isMobile ? s.mobileOpen : !s.collapsed;
-  const label = expanded ? 'Navigation einklappen' : 'Navigation ausklappen';
-
-  return (
-    <button
-      type="button"
-      className="fx-sidebar-toggle"
-      onClick={s.toggle}
-      aria-controls={controls}
-      aria-expanded={expanded}
-      aria-label={label}
-      title={label}
-    >
-      <MenuIcon />
-    </button>
-  );
-}
-
-/**
- * sections: [{ title: 'Bibliothek', items: [{ id: 'photos', label: 'Fotos', icon: IconComponent }] }]
- * footer: z. B. die Speicheranzeige. Wird im eingeklappten Zustand ausgeblendet.
- */
 export default function Sidebar({
-  state,
-  sections = [],
-  activeId,
-  onSelect = () => {},
-  footer,
-  id = 'fx-sidebar',
+    page = 'photos',
+    usedBytes = 0,
+    totalGb = 15,
+    menuOpen = false,
+    onMenuOpenChange = () => {},
+    collapsed: controlledCollapsed,
+    onCollapsedChange,
 }) {
-  const { isMobile, collapsed, mobileOpen, close } = useResolvedState(state, 'Sidebar');
-  const closeRef = useRef(null);
+    const [internalCollapsed, setInternalCollapsed] = useState(() => {
+        try {
+            return localStorage.getItem(STORAGE_KEY) === '1';
+        } catch {
+            return false;
+        }
+    });
 
-  useEffect(() => {
-    if (!isMobile || !mobileOpen) return undefined;
+    const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
 
-    const onKey = (e) => {
-      if (e.key === 'Escape') close();
+    const setCollapsed = (nextVal) => {
+        const resolved = typeof nextVal === 'function' ? nextVal(isCollapsed) : nextVal;
+        if (onCollapsedChange) {
+            onCollapsedChange(resolved);
+        } else {
+            setInternalCollapsed(resolved);
+        }
+        try {
+            localStorage.setItem(STORAGE_KEY, resolved ? '1' : '0');
+        } catch {
+            /* localStorage nicht verfügbar */
+        }
     };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKey);
-    closeRef.current?.focus();
 
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
+    // Escape schließt die mobile Schublade, Hintergrund-Scrollen sperren
+    useEffect(() => {
+        if (!menuOpen) return undefined;
+        const onKey = (e) => {
+            if (e.key === 'Escape') onMenuOpenChange(false);
+        };
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        window.addEventListener('keydown', onKey);
+        return () => {
+            document.body.style.overflow = prevOverflow;
+            window.removeEventListener('keydown', onKey);
+        };
+    }, [menuOpen, onMenuOpenChange]);
+
+    const activeId = page?.startsWith('album/') ? 'albums' : page;
+    const totalBytes = totalGb * 1024 * 1024 * 1024;
+    const pct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
+
+    const navigate = (id) => {
+        window.location.hash = `#${id}`;
+        onMenuOpenChange(false);
     };
-  }, [isMobile, mobileOpen, close]);
 
-  const className = [
-    'fx-sidebar',
-    collapsed && 'is-collapsed',
-    isMobile && 'is-mobile',
-    mobileOpen && 'is-open',
-  ].filter(Boolean).join(' ');
-
-  return (
-    <>
-      {isMobile && mobileOpen && (
-        <div className="fx-sidebar-backdrop" onClick={close} aria-hidden="true" />
-      )}
-
-      <nav id={id} className={className} aria-label="Hauptnavigation">
-        {isMobile && (
-          <div className="fx-sidebar-mobile-head">
-            <span className="fx-sidebar-brand">Fotissimo</span>
-            <button
-              ref={closeRef}
-              type="button"
-              className="fx-sidebar-toggle"
-              onClick={close}
-              aria-label="Navigation schließen"
-            >
-              <CloseIcon />
-            </button>
-          </div>
-        )}
-
-        <div className="fx-sidebar-scroll">
-          {(Array.isArray(sections) ? sections : []).map((section) => (
-            <div className="fx-sidebar-section" key={section.title}>
-              <div className="fx-sidebar-heading">{section.title}</div>
-              <ul className="fx-sidebar-list">
-                {(section.items ?? []).map((item) => {
-                  const Icon = item.icon;
-                  const active = item.id === activeId;
-                  return (
-                    <li key={item.id}>
-                      <button
+    const renderNavContent = (compact = false) => (
+        <div className="flex flex-col h-full justify-between">
+            <div className="p-2.5 space-y-5 overflow-y-auto">
+                {/* Kopfzeile in der Sidebar: Desktop Ein-/Ausklappen */}
+                <div className={`hidden md:flex items-center ${compact ? 'justify-center' : 'justify-between px-2'} pt-1`}>
+                    {!compact && (
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                            Navigation
+                        </span>
+                    )}
+                    <button
                         type="button"
-                        className="fx-nav-item"
-                        aria-current={active ? 'page' : undefined}
-                        title={collapsed ? item.label : undefined}
-                        onClick={() => {
-                          onSelect(item.id);
-                          if (isMobile) close();
-                        }}
-                      >
-                        {Icon && <Icon className="fx-nav-icon" aria-hidden="true" />}
-                        <span className="fx-nav-label">{item.label}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
-        </div>
+                        onClick={() => setCollapsed(c => !c)}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                        aria-label={compact ? 'Sidebar ausklappen' : 'Sidebar einklappen'}
+                        title={compact ? 'Sidebar ausklappen' : 'Sidebar einklappen'}
+                    >
+                        {compact ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+                    </button>
+                </div>
 
-        {footer && <div className="fx-sidebar-footer">{footer}</div>}
-      </nav>
-    </>
-  );
+                {NAV_SECTIONS.map((section) => (
+                    <div key={section.title} className="space-y-1">
+                        {!compact ? (
+                            <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                                {section.title}
+                            </div>
+                        ) : (
+                            <div className="mx-2 my-1 border-t border-border" aria-hidden="true" />
+                        )}
+                        <ul className="space-y-0.5">
+                            {section.items.map((item) => {
+                                const Icon = item.icon;
+                                const active = activeId === item.id;
+                                return (
+                                    <li key={item.id}>
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate(item.id)}
+                                            aria-current={active ? 'page' : undefined}
+                                            title={compact ? item.label : undefined}
+                                            className={[
+                                                'w-full flex items-center gap-3 rounded-lg text-sm transition-colors',
+                                                compact ? 'justify-center px-0 py-2.5' : 'px-3 py-2',
+                                                active
+                                                    ? 'bg-primary/15 text-primary font-semibold'
+                                                    : 'text-foreground/80 hover:bg-muted hover:text-foreground',
+                                            ].join(' ')}
+                                        >
+                                            <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                            {!compact && <span className="truncate">{item.label}</span>}
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </div>
+                ))}
+            </div>
+
+            {/* Speicherplatz-Anzeige unten */}
+            <div className="p-3 border-t border-border">
+                {compact ? (
+                    <div
+                        className="flex items-center justify-center py-1 text-muted-foreground"
+                        title={`Speicher: ${formatStorage(usedBytes)} von ${totalGb} GB belegt (${pct} %)`}
+                    >
+                        <HardDrive className="w-4 h-4" />
+                    </div>
+                ) : (
+                    <div className="rounded-md bg-muted/60 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between text-muted-foreground">
+                            <span className="font-semibold text-foreground flex items-center gap-1.5">
+                                <HardDrive className="w-3.5 h-3.5 text-primary" />
+                                Speicher
+                            </span>
+                            <span>{pct}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-background rounded-full overflow-hidden">
+                            <div
+                                className="h-full bg-primary transition-all"
+                                style={{ width: `${pct}%` }}
+                            />
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                            {formatStorage(usedBytes)} von {totalGb} GB belegt
+                        </div>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+
+    return (
+        <>
+            {/* Desktop-Sidebar (ab md): ein- und ausklappbar */}
+            <aside
+                aria-label="Hauptnavigation"
+                className={[
+                    'hidden md:flex md:flex-col md:shrink-0 border-r border-border bg-card/50',
+                    'sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 ease-in-out select-none',
+                    isCollapsed ? 'w-16' : 'w-60',
+                ].join(' ')}
+            >
+                {renderNavContent(isCollapsed)}
+            </aside>
+
+            {/* Mobile Off-Canvas-Sidebar (unter md): ein- und ausklappbar per Overlay */}
+            {menuOpen && (
+                <div className="fixed inset-0 z-50 md:hidden flex">
+                    <div
+                        className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
+                        onClick={() => onMenuOpenChange(false)}
+                        aria-hidden="true"
+                    />
+                    <aside
+                        aria-label="Mobile Navigation"
+                        className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border h-full flex flex-col shadow-2xl"
+                    >
+                        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                            <span className="font-bold text-sm text-foreground">Navigation</span>
+                            <button
+                                type="button"
+                                onClick={() => onMenuOpenChange(false)}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted"
+                                aria-label="Menü schließen"
+                            >
+                                <X className="w-4 h-4" />
+                            </button>
+                        </div>
+                        <div className="flex-1 min-h-0">
+                            {renderNavContent(false)}
+                        </div>
+                    </aside>
+                </div>
+            )}
+        </>
+    );
 }
