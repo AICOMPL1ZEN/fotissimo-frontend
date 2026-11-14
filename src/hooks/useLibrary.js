@@ -35,27 +35,35 @@ export function buildFromDetail(d, spaceId) {
     const createdAt = md.uploadedAt || d.updated_at || d.created_at;
     const remoteUrl = d.url || md.s3Url || md.url || null;
     return {
-        id: `kb-${d.id}`, kbId: d.id,
+        id: `kb-${d.id}`,
+        kbId: d.id,
         kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
         title: md.title || d.title || d.name,
         dateIso: fm.dateTaken || createdAt,
         ratio: fm.width && fm.height ? fm.width / fm.height : 1,
-        place: md.place || '', people: Array.isArray(md.people) ? md.people : [], tags: [],
+        place: md.place || '',
+        people: Array.isArray(md.people) ? md.people : [],
+        tags: [],
         favorite: false,
         src: remoteUrl || md.thumb || null,
         thumb: md.thumb || remoteUrl,
         kbHref: remoteUrl || (spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null),
-        uploadedBy: md.uploadedBy || '', uploadedById: md.uploadedById || null,
-        uploadedAt: md.uploadedAt || null, createdAt,
-        aiTags: md.aiTags || [], aiCaption: md.aiCaption || '', aiText: md.aiText || '',
-        meta: fm, history: [],
+        uploadedBy: md.uploadedBy || '',
+        uploadedById: md.uploadedById || null,
+        uploadedAt: md.uploadedAt || null,
+        createdAt,
+        aiTags: md.aiTags || [],
+        aiCaption: md.aiCaption || '',
+        aiText: md.aiText || '',
+        meta: fm,
+        history: [],
     };
 }
 
-export function compactOverlay(overlay, hiddenKbIds, budget = 60000) {
+export function compactOverlay(overlay, removedKbIds, budget = 60000) {
     const out = {};
     for (const [id, v] of Object.entries(overlay)) {
-        if (hiddenKbIds.has(id.replace(/^kb-/, ''))) continue;
+        if (removedKbIds.has(id.replace(/^kb-/, '')) || removedKbIds.has(id)) continue;
         const next = { ...v };
         if (next.aiText) next.aiText = next.aiText.slice(0, 400);
         if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
@@ -98,7 +106,10 @@ export default function useLibrary() {
         await pool(todo, limit, async r => {
             try {
                 const d = await kb.get(r.id);
-                if (managedWithThumb(d)) { const e = buildFromDetail(d, spaceRef.current); buffer[e.id] = e; }
+                if (managedWithThumb(d)) {
+                    const e = buildFromDetail(d, spaceRef.current);
+                    buffer[e.id] = e;
+                }
             } catch (e) {
                 tried.current.delete(r.id);
                 console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
@@ -154,7 +165,11 @@ export default function useLibrary() {
                 await hydrate(cands, 2);
                 if (alive) setBackgroundDone(true);
             } catch (e) {
-                if (alive) { setError(e); setLoading(false); setBackgroundDone(true); }
+                if (alive) {
+                    setError(e);
+                    setLoading(false);
+                    setBackgroundDone(true);
+                }
             }
         })();
         return () => { alive = false; };
@@ -169,7 +184,7 @@ export default function useLibrary() {
         Object.values(details).forEach(e => { if (!map.has(e.id)) map.set(e.id, e); });
         const fav = new Set(favIds);
         return [...map.values()]
-            .filter(e => !(hiddenSet.has(e.kbId) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
+            .filter(e => !(hiddenSet.has(e.kbId) || hiddenSet.has(e.id) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
             .map(e => ({ ...e, ...(overlay[e.id] || {}), favorite: fav.has(e.id) }))
             .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
     }, [session, details, hiddenSet, cutoff, overlay, favIds]);
@@ -196,27 +211,82 @@ export default function useLibrary() {
         });
     }, [me]);
 
-    const hide = useCallback(async kbIds => {
-        if (!kbIds.length) return;
-        setHiddenIds(prev => [...new Set([...prev, ...kbIds])]);
-        setOverlay(prev => compactOverlay(prev, new Set(kbIds)));
-        try {
-            await writeHideMarker({ ids: kbIds });
-        } catch (e) {
-            toast.error('Ausblenden nur in diesem Browser gespeichert', { description: e?.message });
+    // Unwiderrufliches Löschen aus State, Favoriten, Overlay und KB/IndexedDB
+    const remove = useCallback(async (kbIds = [], entryIds = []) => {
+        const rawIds = [...new Set([...kbIds, ...entryIds].filter(Boolean))];
+        if (!rawIds.length) return;
+
+        const kbIdSet = new Set(rawIds.map(x => String(x).replace(/^kb-/, '')));
+        const entryIdSet = new Set([
+            ...rawIds,
+            ...[...kbIdSet].map(x => `kb-${x}`),
+        ]);
+
+        // 1. Sofort aus dem laufenden Speicher und der Ansicht entfernen
+        setSession(prev => prev.filter(p => !entryIdSet.has(p.id) && !kbIdSet.has(p.kbId)));
+        setDetails(prev => {
+            const next = { ...prev };
+            for (const key of Object.keys(next)) {
+                if (entryIdSet.has(key) || kbIdSet.has(next[key]?.kbId)) {
+                    delete next[key];
+                }
+            }
+            return next;
+        });
+        setCandidates(prev => prev.filter(r => !kbIdSet.has(r.id) && !entryIdSet.has(r.id)));
+        setFavIds(prev => prev.filter(id => !entryIdSet.has(id) && !kbIdSet.has(id)));
+        setOverlay(prev => compactOverlay(prev, new Set([...kbIdSet, ...entryIdSet])));
+
+        // 2. Zusätzlich in hiddenIds vormerken, falls ein alter Eintrag nicht physisch gelöscht werden kann
+        setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
+
+        // 3. Physisch aus kb (IndexedDB bzw. später Backend) löschen
+        const deleteFn = typeof kb.remove === 'function'
+            ? kb.remove.bind(kb)
+            : typeof kb.delete === 'function'
+                ? kb.delete.bind(kb)
+                : typeof kb.del === 'function'
+                    ? kb.del.bind(kb)
+                    : null;
+
+        if (deleteFn) {
+            await pool([...kbIdSet], 4, async id => {
+                try {
+                    await deleteFn(id);
+                } catch (e) {
+                    console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback aktiv', id, e?.message);
+                }
+            });
+        } else {
+            try {
+                await writeHideMarker({ ids: [...kbIdSet] });
+            } catch (e) {
+                console.warn('Fotissimo: Lösch-Marker konnte nicht geschrieben werden', e?.message);
+            }
         }
-    }, [setHiddenIds, setOverlay, writeHideMarker]);
+    }, [setFavIds, setOverlay, setHiddenIds, writeHideMarker]);
+
+    // Alias für Abwärtskompatibilität
+    const hide = useCallback(async kbIds => remove(kbIds), [remove]);
 
     const resetAll = useCallback(async () => {
         const now = new Date().toISOString();
+        setSession([]);
+        setDetails({});
+        setCandidates([]);
+        setFavIds([]);
         setHiddenBefore(now);
         try {
-            await writeHideMarker({ before: now });
-            toast.success('Galerie für dich zurückgesetzt');
+            if (typeof kb.clear === 'function') {
+                await kb.clear();
+            } else {
+                await writeHideMarker({ before: now });
+            }
+            toast.success('Galerie vollständig geleert');
         } catch (e) {
             toast.error('Zurücksetzen nur in diesem Browser gespeichert', { description: e?.message });
         }
-    }, [setHiddenBefore, writeHideMarker]);
+    }, [setFavIds, setHiddenBefore, writeHideMarker]);
 
     const ensureMore = useCallback((count = 24) => {
         const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
@@ -224,7 +294,19 @@ export default function useLibrary() {
     }, [candidates, hydrate]);
 
     return {
-        me, spaceId, photos, loading, backgroundDone, error, usedBytes,
-        addPhotos, toggleFavorite, updateEntry, hide, resetAll, ensureMore,
+        me,
+        spaceId,
+        photos,
+        loading,
+        backgroundDone,
+        error,
+        usedBytes,
+        addPhotos,
+        toggleFavorite,
+        updateEntry,
+        remove,
+        hide,
+        resetAll,
+        ensureMore,
     };
 }
