@@ -1,6 +1,6 @@
 import React from 'react';
 import { Button, Input } from '@shadcn/ui';
-import { Search, Upload, Moon, Sun, HelpCircle, X, Menu } from 'lucide-react';
+import { Search, Upload, Moon, Sun, HelpCircle, X, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import Logo from '@/components/Logo.jsx';
 
 function SearchField({ query, onQuery, className }) {
@@ -16,8 +16,12 @@ function SearchField({ query, onQuery, className }) {
                     aria-label="Galerie durchsuchen"
                 />
                 {query && (
-                    <button type="button" onClick={() => onQuery('')} aria-label="Suche leeren"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground">
+                    <button
+                        type="button"
+                        onClick={() => onQuery('')}
+                        aria-label="Suche leeren"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+                    >
                         <X className="w-4 h-4" />
                     </button>
                 )}
@@ -26,25 +30,69 @@ function SearchField({ query, onQuery, className }) {
     );
 }
 
-export default function TopBar({ orgName, query, onQuery, onUpload, dark, onToggleDark, onHelp, menuOpen, onMenu }) {
+export default function TopBar({
+    orgName,
+    query,
+    onQuery,
+    onUpload,
+    dark,
+    onToggleDark,
+    onHelp,
+    menuOpen,
+    onMenu,
+    sidebarCollapsed = false,
+    onToggleSidebar,
+}) {
     return (
         <header className="sticky top-0 z-30 border-b border-border bg-background">
             <div className="h-16 md:h-20 px-3 md:px-6 flex items-center gap-2 md:gap-4">
-                <Button variant="ghost" size="icon" className="md:hidden shrink-0" onClick={onMenu}
-                    aria-label="Menü öffnen" aria-expanded={!!menuOpen} aria-controls="mobile-nav">
-                    <Menu className="w-6 h-6" />
+                {/* Mobil: Off-Canvas-Sidebar öffnen/schließen */}
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    className="md:hidden shrink-0"
+                    onClick={onMenu}
+                    aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
+                    aria-expanded={!!menuOpen}
+                    aria-controls="mobile-nav"
+                >
+                    {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
                 </Button>
-                <a href="#photos" className="flex items-center gap-3 shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Fotissimo – zu den Fotos">
+
+                {/* Desktop: Sidebar ein-/ausklappen */}
+                {typeof onToggleSidebar === 'function' && (
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="hidden md:inline-flex shrink-0"
+                        onClick={onToggleSidebar}
+                        aria-label={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
+                        aria-expanded={!sidebarCollapsed}
+                        title={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
+                    >
+                        {sidebarCollapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+                    </Button>
+                )}
+
+                <a
+                    href="#photos"
+                    className="flex items-center gap-3 shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label="Fotissimo – zu den Fotos"
+                >
                     <Logo className="h-10 md:h-14" />
                     {orgName && (
                         <>
                             <span className="hidden lg:block h-8 w-px bg-border" aria-hidden />
-                            <span className="hidden lg:block text-xs text-muted-foreground leading-tight max-w-[10rem] truncate">{orgName}</span>
+                            <span className="hidden lg:block text-xs text-muted-foreground leading-tight max-w-[10rem] truncate">
+                                {orgName}
+                            </span>
                         </>
                     )}
                 </a>
+
                 <SearchField query={query} onQuery={onQuery} className="hidden md:block flex-1 max-w-2xl mx-auto" />
                 <div className="flex-1 md:hidden" />
+
                 <Button onClick={onUpload} aria-label="Hochladen" className="shrink-0">
                     <Upload className="w-4 h-4 sm:mr-2" />
                     <span className="hidden sm:inline">Hochladen</span>
