@@ -16,22 +16,36 @@ function once(el, event, ms = 15000) {
   });
 }
 
+function encodeCanvas(canvas, quality) {
+  try {
+    const webp = canvas.toDataURL('image/webp', quality);
+    if (webp && webp.startsWith('data:image/webp')) {
+      return webp;
+    }
+  } catch {
+    // Fallback auf JPEG
+  }
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
 function draw(source, w, h, max, quality) {
-  const safeW = w || 400;
-  const safeH = h || 300;
+  const safeW = w || 1280;
+  const safeH = h || 960;
   const scale = Math.min(1, max / Math.max(safeW, safeH, 1));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(safeW * scale));
   canvas.height = Math.max(1, Math.round(safeH * scale));
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff';
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', quality);
+  return encodeCanvas(canvas, quality);
 }
 
 // Erzeugt ein sauberes Platzhalter-Thumbnail, falls der Browser ein Spezialformat (z.B. HEIC/CMYK/RAW) lokal nicht dekodieren kann
-function createFallbackThumb(file, max = 400, quality = 0.7) {
+function createFallbackThumb(file, max = 800, quality = 0.85) {
   const canvas = document.createElement('canvas');
   canvas.width = max;
   canvas.height = Math.round(max * 0.75);
@@ -45,25 +59,25 @@ function createFallbackThumb(file, max = 400, quality = 0.7) {
     : 'BILD';
 
   ctx.fillStyle = '#38bdf8';
-  ctx.font = 'bold 36px sans-serif';
+  ctx.font = 'bold 48px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ext, canvas.width / 2, canvas.height / 2 - 15);
+  ctx.fillText(ext, canvas.width / 2, canvas.height / 2 - 20);
 
   ctx.fillStyle = '#94a3b8';
-  ctx.font = '14px sans-serif';
-  const shortName = (file && file.name) ? file.name.slice(0, 28) : 'Vorschau';
-  ctx.fillText(shortName, canvas.width / 2, canvas.height / 2 + 25);
+  ctx.font = '20px sans-serif';
+  const shortName = (file && file.name) ? file.name.slice(0, 32) : 'Vorschau';
+  ctx.fillText(shortName, canvas.width / 2, canvas.height / 2 + 30);
 
   return {
-    thumb: canvas.toDataURL('image/jpeg', quality),
+    thumb: encodeCanvas(canvas, quality),
     width: canvas.width,
     height: canvas.height,
     fallback: true,
   };
 }
 
-export async function imageThumb(file, max = 400, quality = 0.55) {
+export async function imageThumb(file, max = 1280, quality = 0.85) {
   // 1. Versuch: Moderne createImageBitmap-API (stabiler bei großen Fotos & EXIF-Rotation)
   if (typeof createImageBitmap === 'function') {
     try {
@@ -83,13 +97,13 @@ export async function imageThumb(file, max = 400, quality = 0.55) {
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
-    const w = img.naturalWidth || img.width || 400;
-    const h = img.naturalHeight || img.height || 300;
+    const w = img.naturalWidth || img.width || 1280;
+    const h = img.naturalHeight || img.height || 960;
     return { thumb: draw(img, w, h, max, quality), width: w, height: h };
   } catch (err) {
     console.warn('[Fotissimo] Lokale Bildvorschau fehlgeschlagen, nutze Platzhalter für:', file && file.name, err);
     // 3. Versuch: Upload nicht abbrechen, sondern sauberen Platzhalter liefern
-    return createFallbackThumb(file, max, quality);
+    return createFallbackThumb(file, 800, quality);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -105,13 +119,13 @@ export async function probeVideo(file) {
     await once(v, 'loadedmetadata');
     return { duration: Number.isFinite(v.duration) ? v.duration : 0, width: v.videoWidth, height: v.videoHeight };
   } catch {
-    return { duration: 0, width: 640, height: 360 };
+    return { duration: 0, width: 1280, height: 720 };
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
-export async function videoPoster(file, max = 400, quality = 0.55) {
+export async function videoPoster(file, max = 1280, quality = 0.85) {
   const url = URL.createObjectURL(file);
   const v = document.createElement('video');
   v.muted = true;
@@ -126,7 +140,7 @@ export async function videoPoster(file, max = 400, quality = 0.55) {
     return { thumb: draw(v, v.videoWidth, v.videoHeight, max, quality), width: v.videoWidth, height: v.videoHeight, duration };
   } catch (err) {
     console.warn('[Fotissimo] Video-Poster fehlgeschlagen, nutze Platzhalter:', file && file.name, err);
-    return { ...createFallbackThumb(file, max, quality), duration: 0 };
+    return { ...createFallbackThumb(file, 800, quality), duration: 0 };
   } finally {
     URL.revokeObjectURL(url);
   }
