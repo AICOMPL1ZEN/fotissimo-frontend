@@ -19,38 +19,43 @@ async function pool(items, limit, fn) {
 
 export function managedWithThumb(d) {
     const md = d?.metadata || {};
+    const thumbCandidate = d?.thumb || md.thumb || d?.url || md.s3Url || '';
     const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
-    const hasValidThumb = typeof md.thumb === 'string' && (
-        md.thumb.startsWith('data:') ||
-        md.thumb.startsWith('https://') ||
-        md.thumb.startsWith('http://') ||
-        md.thumb.startsWith('/')
+    const hasValidThumb = typeof thumbCandidate === 'string' && (
+        thumbCandidate.startsWith('data:') ||
+        thumbCandidate.startsWith('https://') ||
+        thumbCandidate.startsWith('http://') ||
+        thumbCandidate.startsWith('/')
     );
     return hasValidSource && md.kind !== 'hide' && hasValidThumb;
 }
 
-export function buildFromDetail(d, spaceId) {
-    const md = d.metadata || {};
+export function buildFromDetail(d) {
+    const md = d?.metadata || {};
     const fm = md.fileMeta || {};
-    const createdAt = md.uploadedAt || d.updated_at || d.created_at;
-    const remoteUrl = d.url || md.s3Url || md.url || null;
+    const createdAt = md.uploadedAt || d?.updated_at || d?.created_at || new Date().toISOString();
+    const s3Url = md.s3Url || (typeof d?.url === 'string' && d.url.startsWith('http') ? d.url : null);
+    const thumbData = md.thumb || d?.thumb || s3Url || null;
+    const displaySrc = s3Url || thumbData || null;
+
     return {
-        id: `kb-${d.id}`,
-        kbId: d.id,
+        id: `kb-${String(d.id).replace(/^kb-/, '')}`,
+        kbId: String(d.id).replace(/^kb-/, ''),
         kind: md.kind === 'video' || (d.mime_type || '').startsWith('video/') ? 'video' : 'photo',
-        title: md.title || d.title || d.name,
+        title: md.title || d.title || d.name || 'Unbenannt',
         dateIso: fm.dateTaken || createdAt,
         ratio: fm.width && fm.height ? fm.width / fm.height : 1,
         place: md.place || '',
         people: Array.isArray(md.people) ? md.people : [],
         tags: [],
         favorite: false,
-        src: remoteUrl || md.thumb || null,
-        thumb: md.thumb || remoteUrl,
-        kbHref: remoteUrl || (spaceId ? `/space/${spaceId}/knowledge-base/${d.id}/data` : null),
+        src: displaySrc,
+        thumb: thumbData,
+        // Kein toter /space/.../knowledge-base/... Pfad mehr -> nutzt S3-URL oder das HD-WebP-Bild
+        kbHref: displaySrc,
         uploadedBy: md.uploadedBy || '',
         uploadedById: md.uploadedById || null,
-        uploadedAt: md.uploadedAt || null,
+        uploadedAt: md.uploadedAt || createdAt,
         createdAt,
         aiTags: md.aiTags || [],
         aiCaption: md.aiCaption || '',
@@ -105,7 +110,8 @@ export default function useLibrary() {
         };
         await pool(todo, limit, async r => {
             try {
-                const d = await kb.get(r.id);
+                // Wenn r aus kb.search() bereits thumb/metadata mitbringt, sparen wir uns unnötige Einzel-Requests
+                const d = managedWithThumb(r) ? r : await kb.get(r.id);
                 if (managedWithThumb(d)) {
                     const e = buildFromDetail(d, spaceRef.current);
                     buffer[e.id] = e;
@@ -132,8 +138,9 @@ export default function useLibrary() {
                 let cursor = null;
                 do {
                     const page = await kb.search('', { limit: 100, cursor });
-                    rows.push(...(page.data || []));
-                    cursor = page.hasMore ? page.nextCursor : null;
+                    const list = page?.data || page?.items || [];
+                    rows.push(...list);
+                    cursor = page?.hasMore ? page.nextCursor : null;
                 } while (cursor && rows.length < 5000);
 
                 if (info?.id) {
@@ -151,7 +158,7 @@ export default function useLibrary() {
                 }
 
                 const cands = rows
-                    .filter(r => /^(image|video)\//.test(r.mime_type || ''))
+                    .filter(r => /^(image|video)\//.test(r.mime_type || r.mimeType || 'image/jpeg'))
                     .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
                 setCandidates(cands);
                 await ready;
@@ -211,7 +218,7 @@ export default function useLibrary() {
         });
     }, [me]);
 
-    // Unwiderrufliches Löschen aus State, Favoriten, Overlay und KB/IndexedDB
+    // Unwiderrufliches Löschen aus State, Favoriten, Overlay und PostgreSQL/IndexedDB
     const remove = useCallback(async (kbIds = [], entryIds = []) => {
         const rawIds = [...new Set([...kbIds, ...entryIds].filter(Boolean))];
         if (!rawIds.length) return;
@@ -237,10 +244,7 @@ export default function useLibrary() {
         setFavIds(prev => prev.filter(id => !entryIdSet.has(id) && !kbIdSet.has(id)));
         setOverlay(prev => compactOverlay(prev, new Set([...kbIdSet, ...entryIdSet])));
 
-        // 2. Zusätzlich in hiddenIds vormerken, falls ein alter Eintrag nicht physisch gelöscht werden kann
-        setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
-
-        // 3. Physisch aus kb (IndexedDB bzw. später Backend) löschen
+        // 2. Physisch über Backend (/kb/:id) + IndexedDB löschen
         const deleteFn = typeof kb.remove === 'function'
             ? kb.remove.bind(kb)
             : typeof kb.delete === 'function'
@@ -255,9 +259,11 @@ export default function useLibrary() {
                     await deleteFn(id);
                 } catch (e) {
                     console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback aktiv', id, e?.message);
+                    setHiddenIds(prev => [...new Set([...prev, id])]);
                 }
             });
         } else {
+            setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
             try {
                 await writeHideMarker({ ids: [...kbIdSet] });
             } catch (e) {
@@ -270,23 +276,25 @@ export default function useLibrary() {
     const hide = useCallback(async kbIds => remove(kbIds), [remove]);
 
     const resetAll = useCallback(async () => {
-        const now = new Date().toISOString();
         setSession([]);
         setDetails({});
         setCandidates([]);
         setFavIds([]);
-        setHiddenBefore(now);
+        setHiddenIds([]);
+        setHiddenBefore(null);
         try {
             if (typeof kb.clear === 'function') {
                 await kb.clear();
             } else {
+                const now = new Date().toISOString();
+                setHiddenBefore(now);
                 await writeHideMarker({ before: now });
             }
             toast.success('Galerie vollständig geleert');
         } catch (e) {
-            toast.error('Zurücksetzen nur in diesem Browser gespeichert', { description: e?.message });
+            toast.error('Zurücksetzen fehlgeschlagen', { description: e?.message });
         }
-    }, [setFavIds, setHiddenBefore, writeHideMarker]);
+    }, [setFavIds, setHiddenIds, setHiddenBefore, writeHideMarker]);
 
     const ensureMore = useCallback((count = 24) => {
         const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
