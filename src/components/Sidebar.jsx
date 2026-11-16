@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
     Image, Film, Star, FolderHeart, Share2, Users, Settings,
-    PanelLeftClose, PanelLeftOpen, X, HardDrive
+    X, HardDrive
 } from 'lucide-react';
 
 const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
@@ -45,9 +45,8 @@ export default function Sidebar({
     menuOpen = false,
     onMenuOpenChange = () => {},
     collapsed: controlledCollapsed,
-    onCollapsedChange,
 }) {
-    const [internalCollapsed, setInternalCollapsed] = useState(() => {
+    const [internalCollapsed] = useState(() => {
         try {
             return localStorage.getItem(STORAGE_KEY) === '1';
         } catch {
@@ -56,20 +55,6 @@ export default function Sidebar({
     });
 
     const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
-
-    const setCollapsed = (nextVal) => {
-        const resolved = typeof nextVal === 'function' ? nextVal(isCollapsed) : nextVal;
-        if (onCollapsedChange) {
-            onCollapsedChange(resolved);
-        } else {
-            setInternalCollapsed(resolved);
-        }
-        try {
-            localStorage.setItem(STORAGE_KEY, resolved ? '1' : '0');
-        } catch {
-            /* localStorage nicht verfügbar */
-        }
-    };
 
     // Escape schließt die mobile Schublade, Hintergrund-Scrollen sperren
     useEffect(() => {
@@ -98,32 +83,14 @@ export default function Sidebar({
     const renderNavContent = (compact = false) => (
         <div className="flex flex-col h-full justify-between">
             <div className="p-2.5 space-y-5 overflow-y-auto">
-                {/* Kopfzeile in der Sidebar: Desktop Ein-/Ausklappen */}
-                <div className={`hidden md:flex items-center ${compact ? 'justify-center' : 'justify-between px-2'} pt-1`}>
-                    {!compact && (
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                            Navigation
-                        </span>
-                    )}
-                    <button
-                        type="button"
-                        onClick={() => setCollapsed(c => !c)}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                        aria-label={compact ? 'Sidebar ausklappen' : 'Sidebar einklappen'}
-                        title={compact ? 'Sidebar ausklappen' : 'Sidebar einklappen'}
-                    >
-                        {compact ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-                    </button>
-                </div>
-
-                {NAV_SECTIONS.map((section) => (
+                {NAV_SECTIONS.map((section, idx) => (
                     <div key={section.title} className="space-y-1">
                         {!compact ? (
                             <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                                 {section.title}
                             </div>
                         ) : (
-                            <div className="mx-2 my-1 border-t border-border" aria-hidden="true" />
+                            idx > 0 && <div className="mx-2 my-1 border-t border-border" aria-hidden="true" />
                         )}
                         <ul className="space-y-0.5">
                             {section.items.map((item) => {
@@ -190,7 +157,7 @@ export default function Sidebar({
 
     return (
         <>
-            {/* Desktop-Sidebar (ab md): ein- und ausklappbar */}
+            {/* Desktop-Sidebar (ab md): ein- und ausklappbar über TopBar */}
             <aside
                 aria-label="Hauptnavigation"
                 className={[
