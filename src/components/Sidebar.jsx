@@ -1,229 +1,125 @@
-import React, { useEffect, useState } from 'react';
-import {
-    Image, Film, Star, FolderHeart, Share2, Users, Settings,
-    X, HardDrive
-} from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Button, Input } from '@shadcn/ui';
+import { Search, Upload, Moon, Sun, HelpCircle, X, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import Logo from '@/components/Logo.jsx';
 
-const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
-
-const NAV_SECTIONS = [
-    {
-        title: 'Bibliothek',
-        items: [
-            { id: 'photos', label: 'Fotos', icon: Image },
-            { id: 'videos', label: 'Videos', icon: Film },
-            { id: 'favorites', label: 'Favoriten', icon: Star },
-        ],
-    },
-    {
-        title: 'Sammlungen',
-        items: [
-            { id: 'albums', label: 'Alben', icon: FolderHeart },
-            { id: 'shared', label: 'Geteilt', icon: Share2 },
-            { id: 'people', label: 'Personen', icon: Users },
-        ],
-    },
-    {
-        title: 'System',
-        items: [
-            { id: 'settings', label: 'Einstellungen', icon: Settings },
-        ],
-    },
-];
-
-function formatStorage(bytes = 0) {
-    if (!bytes || bytes <= 0) return '0 MB';
-    const mb = bytes / (1024 * 1024);
-    if (mb < 1024) return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
-    return `${(mb / 1024).toFixed(2)} GB`;
-}
-
-export default function Sidebar({
-    page = 'photos',
-    usedBytes = 0,
-    totalGb = 15,
-    menuOpen = false,
-    onMenuOpenChange = () => {},
-    collapsed: controlledCollapsed,
-}) {
-    const [internalCollapsed] = useState(() => {
-        try {
-            return localStorage.getItem(STORAGE_KEY) === '1';
-        } catch {
-            return false;
-        }
-    });
-
-    // Echte Viewport-Weiche (verhindert auf S21+ zuverlässig, dass die Desktop-Sidebar neben dem Burger-Menü rendert)
-    const [isDesktop, setIsDesktop] = useState(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return true;
-        return window.matchMedia('(min-width: 768px)').matches;
-    });
-
-    useEffect(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
-        const mql = window.matchMedia('(min-width: 768px)');
-        const onChange = (e) => {
-            setIsDesktop(e.matches);
-            if (e.matches) onMenuOpenChange(false);
-        };
-        setIsDesktop(mql.matches);
-        if (mql.addEventListener) {
-            mql.addEventListener('change', onChange);
-            return () => mql.removeEventListener('change', onChange);
-        }
-        mql.addListener(onChange);
-        return () => mql.removeListener(onChange);
-    }, [onMenuOpenChange]);
-
-    const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
-
-    // Escape schließt die mobile Schublade, Hintergrund-Scrollen sperren
-    useEffect(() => {
-        if (!menuOpen || isDesktop) return undefined;
-        const onKey = (e) => {
-            if (e.key === 'Escape') onMenuOpenChange(false);
-        };
-        const prevOverflow = document.body.style.overflow;
-        document.body.style.overflow = 'hidden';
-        window.addEventListener('keydown', onKey);
-        return () => {
-            document.body.style.overflow = prevOverflow;
-            window.removeEventListener('keydown', onKey);
-        };
-    }, [menuOpen, isDesktop, onMenuOpenChange]);
-
-    const activeId = page?.startsWith('album/') ? 'albums' : page;
-    const totalBytes = totalGb * 1024 * 1024 * 1024;
-    const pct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
-
-    const navigate = (id) => {
-        window.location.hash = `#${id}`;
-        onMenuOpenChange(false);
-    };
-
-    const renderNavContent = (compact = false) => (
-        <div className="flex flex-col h-full justify-between">
-            <div className="p-2.5 space-y-5 overflow-y-auto">
-                {NAV_SECTIONS.map((section, idx) => (
-                    <div key={section.title} className="space-y-1">
-                        {!compact ? (
-                            <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                                {section.title}
-                            </div>
-                        ) : (
-                            idx > 0 && <div className="mx-2 my-1 border-t border-border" aria-hidden="true" />
-                        )}
-                        <ul className="space-y-0.5">
-                            {section.items.map((item) => {
-                                const Icon = item.icon;
-                                const active = activeId === item.id;
-                                return (
-                                    <li key={item.id}>
-                                        <button
-                                            type="button"
-                                            onClick={() => navigate(item.id)}
-                                            aria-current={active ? 'page' : undefined}
-                                            title={compact ? item.label : undefined}
-                                            className={[
-                                                'w-full flex items-center gap-3 rounded-lg text-sm transition-colors',
-                                                compact ? 'justify-center px-0 py-2.5' : 'px-3 py-2',
-                                                active
-                                                    ? 'bg-primary/15 text-primary font-semibold'
-                                                    : 'text-foreground/80 hover:bg-muted hover:text-foreground',
-                                            ].join(' ')}
-                                        >
-                                            <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                            {!compact && <span className="truncate">{item.label}</span>}
-                                        </button>
-                                    </li>
-                                );
-                            })}
-                        </ul>
-                    </div>
-                ))}
-            </div>
-
-            {/* Speicherplatz-Anzeige unten */}
-            <div className="p-3 border-t border-border">
-                {compact ? (
-                    <div
-                        className="flex items-center justify-center py-1 text-muted-foreground"
-                        title={`Speicher: ${formatStorage(usedBytes)} von ${totalGb} GB belegt (${pct} %)`}
+function SearchField({ query, onQuery, className }) {
+    return (
+        <div className={className}>
+            <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" aria-hidden />
+                <Input
+                    value={query}
+                    onChange={e => onQuery(e.target.value)}
+                    placeholder="Suchen: Motiv, Ort, Text im Bild, Kamera …"
+                    className="pl-9 pr-9 bg-muted border-transparent"
+                    aria-label="Galerie durchsuchen"
+                />
+                {query && (
+                    <button
+                        type="button"
+                        onClick={() => onQuery('')}
+                        aria-label="Suche leeren"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
                     >
-                        <HardDrive className="w-4 h-4" />
-                    </div>
-                ) : (
-                    <div className="rounded-md bg-muted/60 p-3 space-y-2 text-xs">
-                        <div className="flex items-center justify-between text-muted-foreground">
-                            <span className="font-semibold text-foreground flex items-center gap-1.5">
-                                <HardDrive className="w-3.5 h-3.5 text-primary" />
-                                Speicher
-                            </span>
-                            <span>{pct}%</span>
-                        </div>
-                        <div className="w-full h-1.5 bg-background rounded-full overflow-hidden">
-                            <div
-                                className="h-full bg-primary transition-all"
-                                style={{ width: `${pct}%` }}
-                            />
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">
-                            {formatStorage(usedBytes)} von {totalGb} GB belegt
-                        </div>
-                    </div>
+                        <X className="w-4 h-4" />
+                    </button>
                 )}
             </div>
         </div>
     );
+}
 
-    if (isDesktop) {
-        return (
-            <aside
-                aria-label="Hauptnavigation"
-                style={{ width: isCollapsed ? '4rem' : '15rem' }}
-                className="flex flex-col shrink-0 border-r border-border bg-card/50 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 ease-in-out select-none"
-            >
-                {renderNavContent(isCollapsed)}
-            </aside>
-        );
-    }
+export default function TopBar({
+    orgName,
+    query,
+    onQuery,
+    onUpload,
+    dark,
+    onToggleDark,
+    onHelp,
+    menuOpen,
+    onMenu,
+    sidebarCollapsed = false,
+    onToggleSidebar,
+}) {
+    const [isDesktop, setIsDesktop] = useState(() =>
+        typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true
+    );
 
-    if (!menuOpen) {
-        return null;
-    }
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(min-width: 768px)');
+        const onChange = e => setIsDesktop(e.matches);
+        setIsDesktop(mq.matches);
+        mq.addEventListener('change', onChange);
+        return () => mq.removeEventListener('change', onChange);
+    }, []);
 
     return (
-        <div
-            className="fixed inset-0 z-50 flex"
-            style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex' }}
-        >
-            <div
-                className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
-                style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)' }}
-                onClick={() => onMenuOpenChange(false)}
-                aria-hidden="true"
-            />
-            <aside
-                aria-label="Mobile Navigation"
-                style={{ width: '18rem', maxWidth: '85vw', zIndex: 10 }}
-                className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border h-full flex flex-col shadow-2xl"
-            >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-                    <span className="font-bold text-sm text-foreground">Navigation</span>
-                    <button
-                        type="button"
-                        onClick={() => onMenuOpenChange(false)}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted"
-                        aria-label="Menü schließen"
+        <header className="sticky top-0 z-30 border-b border-border bg-background">
+            <div className="h-16 md:h-20 px-3 md:px-6 flex items-center gap-2 md:gap-4">
+                {/* Mobil: Nur Burger-Button */}
+                {!isDesktop && (
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
+                        onClick={onMenu}
+                        aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
+                        aria-expanded={!!menuOpen}
+                        aria-controls="mobile-nav"
                     >
-                        <X className="w-4 h-4" />
-                    </button>
-                </div>
-                <div className="flex-1 min-h-0 overflow-y-auto">
-                    {renderNavContent(false)}
-                </div>
-            </aside>
-        </div>
+                        {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+                    </Button>
+                )}
+
+                {/* Desktop: Nur Sidebar-Einklapp-Button */}
+                {isDesktop && typeof onToggleSidebar === 'function' && (
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
+                        onClick={onToggleSidebar}
+                        aria-label={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
+                        aria-expanded={!sidebarCollapsed}
+                        title={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
+                    >
+                        {sidebarCollapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+                    </Button>
+                )}
+
+                <a
+                    href="#photos"
+                    className="flex items-center gap-3 shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label="Fotissimo – zu den Fotos"
+                >
+                    <Logo className="h-10 md:h-14" />
+                    {orgName && (
+                        <>
+                            <span className="hidden lg:block h-8 w-px bg-border" aria-hidden />
+                            <span className="hidden lg:block text-xs text-muted-foreground leading-tight max-w-[10rem] truncate">
+                                {orgName}
+                            </span>
+                        </>
+                    )}
+                </a>
+
+                <SearchField query={query} onQuery={onQuery} className="hidden md:block flex-1 max-w-2xl mx-auto" />
+                <div className="flex-1 md:hidden" />
+
+                <Button onClick={onUpload} aria-label="Hochladen" className="shrink-0">
+                    <Upload className="w-4 h-4 sm:mr-2" />
+                    <span className="hidden sm:inline">Hochladen</span>
+                </Button>
+                <Button variant="ghost" size="icon" onClick={onToggleDark} aria-label={dark ? 'Heller Modus' : 'Dunkler Modus'}>
+                    {dark ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+                </Button>
+                <Button variant="ghost" size="icon" onClick={onHelp} aria-label="Hilfe">
+                    <HelpCircle className="w-5 h-5" />
+                </Button>
+            </div>
+            {!isDesktop && <SearchField query={query} onQuery={onQuery} className="px-3 pb-3" />}
+        </header>
     );
 }
