@@ -1,557 +1,460 @@
-import React, { useState, useRef } from 'react';
-import {
-    Dialog, DialogContent, DialogHeader, DialogTitle,
-    Button, Input, Progress, Switch, Label,
-} from '@shadcn/ui';
-import {
-    Upload, X, Image as ImageIcon, Film, Sparkles,
-    Camera, MapPin, Calendar,
-} from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { kb, user, getSpaceId, ready, store } from '@nuwacom/sdk';
 import { toast } from 'sonner';
-import { kb } from '@nuwacom/sdk';
-import { SOURCE } from '@/data/sample.js';
-import { buildFromDetail } from '@/hooks/useLibrary.js';
-import { imageThumb, videoPoster, readFileAsDataUrl } from '@/lib/thumbs.js';
-import { readExif, formatBytes } from '@/lib/exif.js';
-import { analyzeImage, resolveGeoLocation } from '@/lib/analyze.js';
+import { usePersisted } from '@/lib/persist.js';
+import { LEGACY_SOURCES, SOURCE } from '@/data/sample.js';
 
-export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
-    const [items, setItems] = useState([]);
-    const [photographer, setPhotographer] = useState('');
-    const [eventTitle, setEventTitle] = useState('');
-    const [locationName, setLocationName] = useState('');
-    const [tagsInput, setTagsInput] = useState('');
-    const [runAi, setRunAi] = useState(true);
-    const [busy, setBusy] = useState(false);
-    const [progress, setProgress] = useState(0);
-    const [statusText, setStatusText] = useState('');
-    const [dragOver, setDragOver] = useState(false);
-    const inputRef = useRef(null);
+const unionIds = (s, c) => (Array.isArray(s) ? [...new Set([...s, ...c])] : c);
+const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
+const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
+const rowTime = r => r.updated_at || r.created_at || '';
 
-    const addFiles = async (fileList) => {
-        if (!fileList || !fileList.length) return;
-        const incoming = Array.from(fileList).filter(
-            f =>
-                f.type.startsWith('image/') ||
-                f.type.startsWith('video/') ||
-                /\.(jpe?g|png|webp|gif|heic|heif|avif|mp4|mov|webm|m4v)$/i.test(f.name)
-        );
-        if (!incoming.length) {
-            toast.error('Bitte wähle Bild- oder Videodateien aus.');
-            return;
+async function pool(items, limit, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (i < items.length) await fn(items[i++]);
+    });
+    await Promise.all(workers);
+}
+
+function resolveBestImageSrc(d) {
+    const md = d?.metadata || {};
+    const candidates = [
+        md.s3Url,
+        typeof d?.url === 'string' && !d.url.startsWith('blob:') ? d.url : null,
+        d?.thumb,
+        d?.thumb_data_url,
+        d?.dataUrl,
+        d?.previewUrl,
+        md.thumb,
+        md.thumb_data_url,
+        md.dataUrl,
+        md.previewUrl,
+        md.preview,
+        md.thumbnail,
+        typeof d?.src === 'string' ? d.src : null,
+        typeof d?.url === 'string' ? d.url : null,
+    ];
+    for (const c of candidates) {
+        if (typeof c === 'string' && c.trim().length > 0) {
+            return c.trim();
         }
+    }
+    return null;
+}
 
-        const newItems = incoming.map(file => ({
-            id: `${file.name}-${file.size}-${file.lastModified || Date.now()}`,
-            file,
-            isVideo: file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name),
-            preview: '',
-            width: 1280,
-            height: 960,
-            duration: 0,
-            exif: {},
-            geoLocation: '',
-            ready: false,
-        }));
+export function managedWithThumb(d) {
+    if (!d || typeof d !== 'object') return false;
+    const md = d?.metadata || {};
+    if (md.kind === 'hide' || md.kind === 'albums_config' || String(d?.name || '').startsWith('fotissimo-')) {
+        return false;
+    }
+    const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
+    const mime = String(d?.mime_type || d?.mimeType || md?.mimeType || 'image/jpeg');
+    const isMedia = /^(image|video)\//.test(mime);
+    const thumbCandidate = resolveBestImageSrc(d);
+    const hasValidThumb = typeof thumbCandidate === 'string' && (
+        thumbCandidate.startsWith('data:') ||
+        thumbCandidate.startsWith('https://') ||
+        thumbCandidate.startsWith('http://') ||
+        thumbCandidate.startsWith('blob:') ||
+        thumbCandidate.startsWith('/')
+    );
+    return hasValidSource && (hasValidThumb || isMedia);
+}
 
-        setItems(prev => {
-            const existingIds = new Set(prev.map(x => x.id));
-            return [...prev, ...newItems.filter(x => !existingIds.has(x.id))];
-        });
+export function buildFromDetail(d) {
+    const md = d?.metadata || {};
+    const fm = md.fileMeta || {};
+    const createdAt = md.uploadedAt || d?.updated_at || d?.created_at || new Date().toISOString();
+    const bestSrc = resolveBestImageSrc(d);
+    const fileSize = Number(fm.fileSize ?? d?.size ?? d?.size_bytes ?? md.size ?? 0) || 0;
 
-        for (const item of newItems) {
+    return {
+        id: `kb-${String(d.id).replace(/^kb-/, '')}`,
+        kbId: String(d.id).replace(/^kb-/, ''),
+        kind: md.kind === 'video' || (d.mime_type || d.mimeType || '').startsWith('video/') ? 'video' : 'photo',
+        title: md.title || d.title || d.name || 'Unbenannt',
+        dateIso: fm.dateTaken || md.dateIso || createdAt,
+        ratio: fm.width && fm.height ? fm.width / fm.height : (md.ratio || 1),
+        place: md.place || '',
+        people: Array.isArray(md.people) ? md.people : [],
+        tags: Array.isArray(md.tags) ? md.tags : [],
+        albumIds: Array.isArray(md.albumIds) ? md.albumIds : [],
+        notes: md.notes || md.description || '',
+        rating: Number(md.rating || 0) || 0,
+        favorite: Boolean(md.favorite),
+        src: bestSrc,
+        thumb: bestSrc,
+        url: bestSrc,
+        previewUrl: bestSrc,
+        dataUrl: bestSrc,
+        kbHref: bestSrc,
+        mimeType: d.mime_type || d.mimeType || fm.mimeType || 'image/jpeg',
+        size: fileSize,
+        uploadedBy: md.uploadedBy || '',
+        uploadedById: md.uploadedById || null,
+        uploadedAt: md.uploadedAt || createdAt,
+        createdAt,
+        aiTags: Array.isArray(md.aiTags) ? md.aiTags : [],
+        aiCaption: md.aiCaption || '',
+        aiText: md.aiText || '',
+        meta: {
+            ...fm,
+            fileSize,
+            mimeType: fm.mimeType || d.mime_type || d.mimeType || 'image/jpeg',
+        },
+        history: Array.isArray(md.history) ? md.history : [],
+    };
+}
+
+export function compactOverlay(overlay, removedKbIds, budget = 60000) {
+    const out = {};
+    for (const [id, v] of Object.entries(overlay)) {
+        if (removedKbIds.has(id.replace(/^kb-/, '')) || removedKbIds.has(id)) continue;
+        const next = { ...v };
+        if (next.aiText) next.aiText = next.aiText.slice(0, 400);
+        if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
+        if (next.history) next.history = next.history.slice(-8);
+        out[id] = next;
+    }
+    const size = () => JSON.stringify(out).length;
+    if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
+    if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
+    return out;
+}
+
+export default function useLibrary() {
+    const [me, setMe] = useState(null);
+    const [spaceId, setSpaceId] = useState(null);
+    const [session, setSession] = useState([]);
+    const [details, setDetails] = useState({});
+    const [candidates, setCandidates] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [backgroundDone, setBackgroundDone] = useState(false);
+    const [error, setError] = useState(null);
+    const [kbHidden, setKbHidden] = useState({ ids: [], before: null });
+    const [favIds, setFavIds] = usePersisted('favIds', [], unionIds);
+    const [hiddenIds, setHiddenIds] = usePersisted('hiddenIds', [], unionIds);
+    const [hiddenBefore, setHiddenBefore] = usePersisted('hiddenBefore', null, maxIso);
+    const [overlay, setOverlay] = usePersisted('photoMeta', {}, mergeObj);
+    const tried = useRef(new Set());
+    const spaceRef = useRef(null);
+
+    const hydrate = useCallback(async (rows, limit) => {
+        const todo = rows.filter(r => !tried.current.has(r.id));
+        todo.forEach(r => tried.current.add(r.id));
+        let buffer = {};
+        let n = 0;
+        const flush = () => {
+            const b = buffer;
+            buffer = {};
+            if (Object.keys(b).length) setDetails(prev => ({ ...prev, ...b }));
+        };
+        await pool(todo, limit, async r => {
             try {
-                let mediaInfo = { thumb: '', width: 1280, height: 960, duration: 0 };
-                if (item.isVideo) {
-                    mediaInfo = await videoPoster(item.file, 1280, 0.82);
-                } else {
-                    mediaInfo = await imageThumb(item.file, 1280, 0.82);
+                const d = (r?.thumb || r?.metadata?.thumb) ? r : await kb.get(r.id);
+                if (managedWithThumb(d)) {
+                    const e = buildFromDetail(d, spaceRef.current);
+                    buffer[e.id] = e;
                 }
-
-                let exifData = {};
-                let geoPlace = '';
-                if (!item.isVideo) {
-                    try {
-                        exifData = (await readExif(item.file)) || {};
-                    } catch {
-                        exifData = {};
-                    }
-                    const lat = exifData.lat ?? exifData.latitude ?? exifData.gpsLat;
-                    const lng = exifData.lng ?? exifData.longitude ?? exifData.lon ?? exifData.gpsLng;
-                    if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
-                        geoPlace = await resolveGeoLocation(Number(lat), Number(lng));
-                    }
-                }
-
-                setItems(prev =>
-                    prev.map(x =>
-                        x.id === item.id
-                            ? {
-                                  ...x,
-                                  preview: mediaInfo.thumb || '',
-                                  width: mediaInfo.width || exifData.width || 1280,
-                                  height: mediaInfo.height || exifData.height || 960,
-                                  duration: mediaInfo.duration || 0,
-                                  exif: exifData,
-                                  geoLocation: geoPlace,
-                                  ready: true,
-                              }
-                            : x
-                    )
-                );
-
-                if (geoPlace) {
-                    setLocationName(prevLoc => prevLoc || geoPlace);
-                }
-            } catch (err) {
-                console.warn('[UploadDialog] Voranalyse-Hinweis:', item.file.name, err);
-                setItems(prev => prev.map(x => (x.id === item.id ? { ...x, ready: true } : x)));
+            } catch (e) {
+                tried.current.delete(r.id);
+                console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
             }
-        }
-    };
+            if (++n % 8 === 0) flush();
+        });
+        flush();
+    }, []);
 
-    const removeFile = (id) => {
-        setItems(prev => prev.filter(x => x.id !== id));
-    };
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            try {
+                const [info, sid] = await Promise.all([user.me(), getSpaceId().catch(() => null)]);
+                if (!alive) return;
+                spaceRef.current = sid;
+                setMe(info);
+                setSpaceId(sid);
+                const rows = [];
+                let cursor = null;
+                do {
+                    const page = await kb.search('', { limit: 100, cursor });
+                    const list = page?.data || page?.items || [];
+                    rows.push(...list);
+                    cursor = page?.hasMore ? page.nextCursor : null;
+                } while (cursor && rows.length < 5000);
 
-    const resetForm = () => {
-        setItems([]);
-        setEventTitle('');
-        setLocationName('');
-        setTagsInput('');
-        setProgress(0);
-        setStatusText('');
-    };
+                if (info?.id) {
+                    const prefix = `fotissimo-hide-${info.id}-`;
+                    const ids = new Set();
+                    let before = null;
+                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
+                        const md = (await kb.get(m.id)).metadata || {};
+                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
+                        (md.ids || []).forEach(x => ids.add(x));
+                        before = maxIso(before, md.before);
+                    });
+                    if (!alive) return;
+                    setKbHidden({ ids: [...ids], before });
+                }
 
-    const handleClose = (nextOpen) => {
-        if (busy) return;
-        if (!nextOpen) resetForm();
-        onOpenChange?.(nextOpen);
-    };
+                const cands = rows
+                    .filter(r => managedWithThumb(r))
+                    .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
+                setCandidates(cands);
+                await ready;
 
-    const handleUpload = async () => {
-        if (!items.length || busy) return;
-        setBusy(true);
-        setProgress(5);
+                const serverFavIds = cands
+                    .filter(r => r?.metadata?.favorite === true)
+                    .map(r => `kb-${String(r.id).replace(/^kb-/, '')}`);
+                if (serverFavIds.length > 0) {
+                    setFavIds(prev => [...new Set([...(Array.isArray(prev) ? prev : []), ...serverFavIds])]);
+                }
 
-        const defaultUploader = (photographer || me?.name || me?.email?.split('@')[0] || 'Team').trim();
-        const manualTags = tagsInput
-            .split(',')
-            .map(t => t.trim())
-            .filter(Boolean);
+                const storedFavs = store.get('favIds', []);
+                const fav = new Set([...(Array.isArray(storedFavs) ? storedFavs : []), ...serverFavIds]);
+                const weekAgo = Date.now() - 7 * 864e5;
+                const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
+                await hydrate(prio, 4);
+                if (!alive) return;
+                setLoading(false);
+                await hydrate(cands, 2);
+                if (alive) setBackgroundDone(true);
+            } catch (e) {
+                if (alive) {
+                    setError(e);
+                    setLoading(false);
+                    setBackgroundDone(true);
+                }
+            }
+        })();
+        return () => { alive = false; };
+    }, [hydrate, setFavIds]);
 
-        const created = [];
+    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
+    const cutoff = maxIso(hiddenBefore, kbHidden.before);
+
+    const photos = useMemo(() => {
+        const map = new Map();
+        session.forEach(e => map.set(e.id, e));
+        Object.values(details).forEach(e => {
+            if (!map.has(e.id)) {
+                map.set(e.id, e);
+            } else {
+                const sess = map.get(e.id);
+                const best = e.thumb || e.src || sess.thumb || sess.src || null;
+                map.set(e.id, { ...e, ...sess, src: best, thumb: best, url: best, previewUrl: best, kbHref: best });
+            }
+        });
+        const fav = new Set(favIds);
+        return [...map.values()]
+            .filter(e => !(hiddenSet.has(e.kbId) || hiddenSet.has(e.id) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
+            .map(e => {
+                const localPatch = overlay[e.id] || {};
+                const isFav = localPatch.favorite !== undefined ? Boolean(localPatch.favorite) : (fav.has(e.id) || Boolean(e.favorite));
+                const bestImg = localPatch.thumb || localPatch.src || e.thumb || e.src || e.url || null;
+                return {
+                    ...e,
+                    ...localPatch,
+                    src: bestImg,
+                    thumb: bestImg,
+                    url: bestImg,
+                    previewUrl: bestImg,
+                    kbHref: bestImg,
+                    favorite: isFav,
+                };
+            })
+            .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+
+    const usedBytes = useMemo(
+        () => photos.reduce((s, p) => s + (Number(p.meta?.fileSize ?? p.size ?? 0) || 0), 0),
+        [photos]
+    );
+
+    const syncPhotoMetadataToServer = useCallback(async (entryId, patch = {}) => {
+        const cleanId = String(entryId || '').replace(/^kb-/, '');
+        const normId = `kb-${cleanId}`;
+        const currentPhoto =
+            session.find(p => p.id === normId || p.kbId === cleanId) ||
+            details[normId] ||
+            null;
+        const currentOverlay = overlay[normId] || {};
+        const merged = { ...(currentPhoto || {}), ...currentOverlay, ...patch };
+        const bestThumb = merged.thumb || merged.src || merged.url || null;
 
         try {
-            for (let i = 0; i < items.length; i++) {
-                const item = items[i];
-                const { file, isVideo } = item;
-                setStatusText(`Verarbeite ${i + 1} von ${items.length}: ${file.name} …`);
+            const existingRaw = await kb.get(cleanId).catch(() => null);
+            const baseMeta = existingRaw?.metadata || {};
+            const nextMeta = {
+                ...baseMeta,
+                source: baseMeta.source || SOURCE,
+                title: merged.title || existingRaw?.title || existingRaw?.name || 'Unbenannt',
+                place: merged.place ?? baseMeta.place ?? '',
+                people: Array.isArray(merged.people) ? merged.people : (baseMeta.people || []),
+                tags: Array.isArray(merged.tags) ? merged.tags : (baseMeta.tags || []),
+                albumIds: Array.isArray(merged.albumIds) ? merged.albumIds : (baseMeta.albumIds || []),
+                notes: merged.notes ?? baseMeta.notes ?? '',
+                rating: merged.rating ?? baseMeta.rating ?? 0,
+                favorite: merged.favorite !== undefined ? Boolean(merged.favorite) : Boolean(baseMeta.favorite),
+                aiTags: Array.isArray(merged.aiTags) ? merged.aiTags : (baseMeta.aiTags || []),
+                aiCaption: merged.aiCaption ?? baseMeta.aiCaption ?? '',
+                aiText: merged.aiText ?? baseMeta.aiText ?? '',
+                history: Array.isArray(merged.history) ? merged.history.slice(-8) : (baseMeta.history || []),
+                fileMeta: { ...(baseMeta.fileMeta || {}), ...(merged.meta || {}) },
+                ...(bestThumb && !bestThumb.startsWith('blob:') ? { thumb: bestThumb } : {}),
+            };
 
-                // 1. 1280px WebP/JPEG Vorschaubild sicherstellen (wird in PostgreSQL gespeichert)
-                let thumbDataUrl = item.preview;
-                let width = item.width || 1280;
-                let height = item.height || 960;
-                let duration = item.duration || 0;
-
-                if (!thumbDataUrl || !thumbDataUrl.startsWith('data:')) {
-                    try {
-                        const info = isVideo
-                            ? await videoPoster(file, 1280, 0.82)
-                            : await imageThumb(file, 1280, 0.82);
-                        thumbDataUrl = info.thumb || '';
-                        width = info.width || width;
-                        height = info.height || height;
-                        duration = info.duration || duration;
-                    } catch {
-                        if (!isVideo) {
-                            thumbDataUrl = await readFileAsDataUrl(file);
-                        }
-                    }
-                }
-
-                // 2. EXIF & GPS-Daten vollständig aufbereiten
-                let rawExif = item.exif && Object.keys(item.exif).length ? item.exif : {};
-                if (!isVideo && !Object.keys(rawExif).length) {
-                    try {
-                        rawExif = (await readExif(file)) || {};
-                    } catch {
-                        rawExif = {};
-                    }
-                }
-
-                const lat = rawExif.lat ?? rawExif.latitude ?? rawExif.gpsLat ?? null;
-                const lng = rawExif.lng ?? rawExif.longitude ?? rawExif.lon ?? rawExif.gpsLng ?? null;
-                let resolvedPlace = locationName.trim() || item.geoLocation || rawExif.location || rawExif.place || '';
-                if (!resolvedPlace && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
-                    resolvedPlace = await resolveGeoLocation(Number(lat), Number(lng));
-                }
-
-                const cameraName =
-                    rawExif.camera ||
-                    [rawExif.make || rawExif.Make, rawExif.model || rawExif.Model].filter(Boolean).join(' ') ||
-                    '';
-                const lensName = rawExif.lens || rawExif.lensModel || rawExif.LensModel || '';
-                const focalLength =
-                    rawExif.focalLength ||
-                    (rawExif.FocalLength ? `${Math.round(Number(rawExif.FocalLength))} mm` : '');
-                const aperture =
-                    rawExif.aperture ||
-                    rawExif.fNumber ||
-                    (rawExif.FNumber ? `f/${rawExif.FNumber}` : '');
-                const shutter = rawExif.shutter || rawExif.exposureTime || rawExif.ExposureTime || '';
-                const iso = rawExif.iso || rawExif.ISO || '';
-                const nowIso = new Date().toISOString();
-                const dateTaken =
-                    rawExif.dateTaken ||
-                    rawExif.takenAt ||
-                    rawExif.date ||
-                    (file.lastModified ? new Date(file.lastModified).toISOString() : nowIso);
-
-                const fileMeta = {
-                    ...rawExif,
-                    fileName: file.name,
-                    mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
-                    fileSize: file.size || 0,
-                    width: Number(width) || 1280,
-                    height: Number(height) || 960,
-                    duration: isVideo ? (Number(duration) || 0) : undefined,
-                    dateTaken,
-                    camera: cameraName,
-                    lens: lensName,
-                    focalLength,
-                    aperture,
-                    shutter,
-                    iso,
-                    lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-                    lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
-                    gpsLat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-                    gpsLng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
-                };
-
-                // 3. DAM-Bildanalyse (Kategorie, Beschreibungsvorschlag, Schlagwörter, Text)
-                let damResult = { category: 'Event & Konferenz', tags: [], caption: '', text: '' };
-                if (runAi && !isVideo && thumbDataUrl) {
-                    try {
-                        setStatusText(`DAM-Analyse & Kategorisierung (${i + 1}/${items.length}): ${file.name} …`);
-                        const r = await analyzeImage(thumbDataUrl, {
-                            filename: file.name,
-                            exif: fileMeta,
-                            location: resolvedPlace,
-                            event: eventTitle.trim(),
-                        });
-                        if (r && typeof r === 'object') {
-                            damResult = {
-                                category: r.category || 'Event & Konferenz',
-                                tags: Array.isArray(r.tags) ? r.tags : [],
-                                caption: r.caption || '',
-                                text: r.text || '',
-                            };
-                        }
-                    } catch (aiErr) {
-                        console.warn('[UploadDialog] KI-Analyse Hinweis:', aiErr?.message);
-                    }
-                }
-
-                const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
-                const combinedTags = Array.from(
-                    new Set([
-                        ...(damResult.category ? [damResult.category] : []),
-                        ...(eventTitle.trim() ? [eventTitle.trim()] : []),
-                        ...manualTags,
-                    ])
-                );
-
-                // 4. Metadaten exakt in der Struktur, die useLibrary.js -> buildFromDetail(d) erwartet
-                const metadata = {
-                    source: SOURCE,
-                    kind: isVideo ? 'video' : 'photo',
-                    title: cleanTitle,
-                    dateIso: dateTaken,
-                    ratio: (Number(width) || 1280) / Math.max(Number(height) || 960, 1),
-                    place: resolvedPlace,
-                    people: defaultUploader ? [defaultUploader] : [],
-                    tags: combinedTags,
-                    albumIds: [],
-                    notes: damResult.caption || '',
-                    rating: 0,
-                    favorite: false,
-                    thumb: thumbDataUrl,
-                    dataUrl: thumbDataUrl,
-                    mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
-                    size: file.size || 0,
-                    uploadedBy: defaultUploader,
-                    uploadedById: me?.id || null,
-                    uploadedAt: nowIso,
-                    aiTags: damResult.tags,
-                    aiCaption: damResult.caption || '',
-                    aiText: damResult.text || '',
-                    fileMeta,
-                    history: [],
-                };
-
-                // 5. DIREKT über kb.save(...) in PostgreSQL (/kb) speichern!
-                setStatusText(`Speichere auf Server (${i + 1}/${items.length}): ${file.name} …`);
-                const savedRecord = await kb.save(file.name, file, {
-                    mimeType: metadata.mimeType,
-                    metadata,
-                });
-
-                // 6. Mit buildFromDetail(savedRecord) exakt wie beim Server-Laden normalisieren
-                const builtEntry = buildFromDetail({
-                    ...savedRecord,
-                    thumb: savedRecord?.thumb || thumbDataUrl,
-                    metadata: {
-                        ...metadata,
-                        ...(savedRecord?.metadata || {}),
-                        thumb: savedRecord?.thumb || savedRecord?.metadata?.thumb || thumbDataUrl,
-                    },
-                });
-
-                created.push(builtEntry);
-                setProgress(Math.round(((i + 1) / items.length) * 95));
-            }
-
-            onUploaded?.(created);
-            setProgress(100);
-            toast.success(
-                created.length === 1
-                    ? '1 Medium auf Server gespeichert & analysiert'
-                    : `${created.length} Medien auf Server gespeichert & analysiert`
-            );
-            resetForm();
-            onOpenChange?.(false);
-        } catch (err) {
-            console.error('[UploadDialog] Upload-Fehler:', err);
-            toast.error('Upload fehlgeschlagen', {
-                description: err?.message || 'Bitte versuche es erneut.',
+            await kb.save({
+                id: cleanId,
+                name: nextMeta.title,
+                title: nextMeta.title,
+                mimeType: merged.mimeType || existingRaw?.mimeType || existingRaw?.mime_type || 'image/jpeg',
+                size: Number(merged.meta?.fileSize ?? merged.size ?? existingRaw?.size ?? 0) || 0,
+                thumb: bestThumb && !bestThumb.startsWith('blob:') ? bestThumb : (existingRaw?.thumb || baseMeta.thumb || null),
+                metadata: nextMeta,
+                createdAt: merged.createdAt || existingRaw?.created_at || new Date().toISOString(),
             });
-        } finally {
-            setBusy(false);
-            setStatusText('');
+        } catch (err) {
+            console.warn('[useLibrary] Server-Sync für Foto-Metadaten fehlgeschlagen:', cleanId, err?.message);
         }
+    }, [session, details, overlay]);
+
+    const addPhotos = useCallback(entries => {
+        setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
+        setDetails(prev => {
+            const next = { ...prev };
+            for (const e of entries) {
+                if (e && e.id) next[e.id] = e;
+            }
+            return next;
+        });
+    }, []);
+
+    const toggleFavorite = useCallback(id => {
+        const normId = id.startsWith('kb-') ? id : `kb-${id}`;
+        const currentPhoto = photos.find(p => p.id === normId);
+        const nextFav = !(currentPhoto ? currentPhoto.favorite : favIds.includes(normId));
+
+        setFavIds(prev => (nextFav ? [...new Set([...prev, normId])] : prev.filter(x => x !== normId)));
+        setOverlay(prev => compactOverlay({ ...prev, [normId]: { ...(prev[normId] || {}), favorite: nextFav } }, hiddenSet));
+        setDetails(prev => (prev[normId] ? { ...prev, [normId]: { ...prev[normId], favorite: nextFav } } : prev));
+
+        syncPhotoMetadataToServer(normId, { favorite: nextFav });
+    }, [photos, favIds, setFavIds, setOverlay, hiddenSet, syncPhotoMetadataToServer]);
+
+    const updateEntry = useCallback((id, patch) => {
+        const normId = id.startsWith('kb-') ? id : `kb-${id}`;
+        setOverlay(prev => compactOverlay({ ...prev, [normId]: { ...(prev[normId] || {}), ...patch } }, hiddenSet));
+        setDetails(prev => (prev[normId] ? { ...prev, [normId]: { ...prev[normId], ...patch } } : prev));
+        setSession(prev => prev.map(p => (p.id === normId ? { ...p, ...patch } : p)));
+
+        syncPhotoMetadataToServer(normId, patch);
+    }, [setOverlay, hiddenSet, syncPhotoMetadataToServer]);
+
+    const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
+        if (!me?.id) return;
+        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
+            mimeType: 'application/json',
+            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
+        });
+    }, [me]);
+
+    const remove = useCallback(async (kbIds = [], entryIds = []) => {
+        const rawIds = [...new Set([...kbIds, ...entryIds].filter(Boolean))];
+        if (!rawIds.length) return;
+
+        const kbIdSet = new Set(rawIds.map(x => String(x).replace(/^kb-/, '')));
+        const entryIdSet = new Set([
+            ...rawIds,
+            ...[...kbIdSet].map(x => `kb-${x}`),
+        ]);
+
+        setSession(prev => prev.filter(p => !entryIdSet.has(p.id) && !kbIdSet.has(p.kbId)));
+        setDetails(prev => {
+            const next = { ...prev };
+            for (const key of Object.keys(next)) {
+                if (entryIdSet.has(key) || kbIdSet.has(next[key]?.kbId)) {
+                    delete next[key];
+                }
+            }
+            return next;
+        });
+        setCandidates(prev => prev.filter(r => !kbIdSet.has(r.id) && !entryIdSet.has(r.id)));
+        setFavIds(prev => prev.filter(id => !entryIdSet.has(id) && !kbIdSet.has(id)));
+        setOverlay(prev => compactOverlay(prev, new Set([...kbIdSet, ...entryIdSet])));
+
+        const deleteFn = typeof kb.remove === 'function'
+            ? kb.remove.bind(kb)
+            : typeof kb.delete === 'function'
+                ? kb.delete.bind(kb)
+                : typeof kb.del === 'function'
+                    ? kb.del.bind(kb)
+                    : null;
+
+        if (deleteFn) {
+            await pool([...kbIdSet], 4, async id => {
+                try {
+                    await deleteFn(id);
+                } catch (e) {
+                    console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback aktiv', id, e?.message);
+                    setHiddenIds(prev => [...new Set([...prev, id])]);
+                }
+            });
+        } else {
+            setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
+            try {
+                await writeHideMarker({ ids: [...kbIdSet] });
+            } catch (e) {
+                console.warn('Fotissimo: Lösch-Marker konnte nicht geschrieben werden', e?.message);
+            }
+        }
+    }, [setFavIds, setOverlay, setHiddenIds, writeHideMarker]);
+
+    const hide = useCallback(async kbIds => remove(kbIds), [remove]);
+
+    const resetAll = useCallback(async () => {
+        setSession([]);
+        setDetails({});
+        setCandidates([]);
+        setFavIds([]);
+        setHiddenIds([]);
+        setHiddenBefore(null);
+        setOverlay({});
+        try {
+            if (typeof kb.clear === 'function') {
+                await kb.clear();
+            } else {
+                const now = new Date().toISOString();
+                setHiddenBefore(now);
+                await writeHideMarker({ before: now });
+            }
+            toast.success('Galerie vollständig geleert');
+        } catch (e) {
+            toast.error('Zurücksetzen fehlgeschlagen', { description: e?.message });
+        }
+    }, [setFavIds, setHiddenIds, setHiddenBefore, setOverlay, writeHideMarker]);
+
+    const ensureMore = useCallback((count = 24) => {
+        const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
+        if (next.length) hydrate(next, 4);
+    }, [candidates, hydrate]);
+
+    return {
+        me,
+        spaceId,
+        photos,
+        loading,
+        backgroundDone,
+        error,
+        usedBytes,
+        addPhotos,
+        toggleFavorite,
+        updateEntry,
+        remove,
+        hide,
+        resetAll,
+        ensureMore,
     };
-
-    const totalSize = items.reduce((acc, x) => acc + (x.file?.size || 0), 0);
-
-    return (
-        <Dialog open={open} onOpenChange={handleClose}>
-            <DialogContent className="max-w-xl max-h-[92vh] overflow-y-auto">
-                <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2 text-lg font-bold">
-                        <Upload className="w-5 h-5 text-primary" />
-                        Fotos & Videos hochladen (DAM-Import)
-                    </DialogTitle>
-                </DialogHeader>
-
-                <div className="space-y-4 py-2">
-                    <div
-                        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-                        onDragLeave={() => setDragOver(false)}
-                        onDrop={e => {
-                            e.preventDefault();
-                            setDragOver(false);
-                            addFiles(e.dataTransfer?.files);
-                        }}
-                        onClick={() => !busy && inputRef.current?.click()}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={e => {
-                            if ((e.key === 'Enter' || e.key === ' ') && !busy) {
-                                e.preventDefault();
-                                inputRef.current?.click();
-                            }
-                        }}
-                        className={`cursor-pointer rounded-lg border-2 border-dashed p-5 text-center transition-colors ${
-                            dragOver
-                                ? 'border-primary bg-primary/10'
-                                : 'border-border hover:border-primary/60 bg-muted/40'
-                        }`}
-                    >
-                        <input
-                            ref={inputRef}
-                            type="file"
-                            multiple
-                            accept="image/*,video/*"
-                            className="hidden"
-                            onChange={e => {
-                                addFiles(e.target.files);
-                                e.target.value = '';
-                            }}
-                        />
-                        <Upload className="w-7 h-7 mx-auto mb-1.5 text-primary" />
-                        <p className="text-sm font-semibold text-foreground">
-                            Tippen zum Auswählen oder Dateien hierher ziehen
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                            Automatisches Auslesen von EXIF-Kameradaten, Objektiv, Aufnahmedatum, GPS-Ort & DAM-Kategorisierung
-                        </p>
-                    </div>
-
-                    {items.length > 0 && (
-                        <div className="rounded-md border border-border bg-card p-3 space-y-2">
-                            <div className="flex items-center justify-between text-xs text-muted-foreground">
-                                <span className="font-semibold text-foreground">
-                                    {items.length} {items.length === 1 ? 'Medium' : 'Medien'} bereit zum Import
-                                </span>
-                                <span>{formatBytes(totalSize)}</span>
-                            </div>
-                            <ul className="max-h-52 overflow-y-auto divide-y divide-border text-xs">
-                                {items.map((item) => {
-                                    const ex = item.exif || {};
-                                    const cam = ex.camera || [ex.make || ex.Make, ex.model || ex.Model].filter(Boolean).join(' ');
-                                    const lens = ex.lens || ex.lensModel || ex.LensModel || '';
-                                    const specs = [
-                                        ex.focalLength,
-                                        ex.aperture || ex.fNumber,
-                                        ex.shutter || ex.exposureTime,
-                                        ex.iso ? `ISO ${ex.iso}` : '',
-                                    ].filter(Boolean).join(' · ');
-                                    const rawDate = ex.dateTaken || ex.takenAt || ex.date;
-                                    const dateStr = rawDate
-                                        ? new Date(rawDate).toLocaleDateString('de-DE', {
-                                              day: '2-digit', month: '2-digit', year: 'numeric',
-                                          })
-                                        : '';
-
-                                    return (
-                                        <li key={item.id} className="py-2 flex items-start justify-between gap-3">
-                                            <div className="flex items-start gap-2.5 min-w-0">
-                                                {item.preview ? (
-                                                    <img
-                                                        src={item.preview}
-                                                        alt={item.file.name}
-                                                        className="w-12 h-12 rounded object-cover border border-border shrink-0 bg-muted"
-                                                    />
-                                                ) : (
-                                                    <div className="w-12 h-12 rounded border border-border bg-muted flex items-center justify-center shrink-0">
-                                                        {item.isVideo ? (
-                                                            <Film className="w-5 h-5 text-primary" />
-                                                        ) : (
-                                                            <ImageIcon className="w-5 h-5 text-primary" />
-                                                        )}
-                                                    </div>
-                                                )}
-                                                <div className="min-w-0 space-y-0.5">
-                                                    <div className="font-medium text-foreground truncate">
-                                                        {item.file.name}
-                                                    </div>
-                                                    <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                                        <span>{formatBytes(item.file.size)}</span>
-                                                        {item.width && item.height && (
-                                                            <span>{item.width}×{item.height} px</span>
-                                                        )}
-                                                        {dateStr && (
-                                                            <span className="inline-flex items-center gap-0.5">
-                                                                <Calendar className="w-3 h-3" /> {dateStr}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    {(cam || specs) && (
-                                                        <div className="text-[11px] text-primary/90 flex flex-wrap items-center gap-1">
-                                                            <Camera className="w-3 h-3 shrink-0" />
-                                                            <span className="truncate">
-                                                                {[cam, lens, specs].filter(Boolean).join(' · ')}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                    {item.geoLocation && (
-                                                        <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                                                            <MapPin className="w-3 h-3 shrink-0" />
-                                                            <span className="truncate">GPS: {item.geoLocation}</span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </div>
-                                            {!busy && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => removeFile(item.id)}
-                                                    className="p-1 text-muted-foreground hover:text-destructive rounded shrink-0"
-                                                    aria-label={`${item.file.name} entfernen`}
-                                                >
-                                                    <X className="w-4 h-4" />
-                                                </button>
-                                            )}
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                            <Label className="text-xs">Fotograf:in / Person</Label>
-                            <Input
-                                value={photographer}
-                                onChange={e => setPhotographer(e.target.value)}
-                                placeholder={me?.name || 'z. B. Boris Thienert'}
-                                disabled={busy}
-                            />
-                        </div>
-                        <div className="space-y-1">
-                            <Label className="text-xs">Event / Anlass</Label>
-                            <Input
-                                value={eventTitle}
-                                onChange={e => setEventTitle(e.target.value)}
-                                placeholder="z. B. KI-Barcamp / DIWODO"
-                                disabled={busy}
-                            />
-                        </div>
-                        <div className="space-y-1">
-                            <Label className="text-xs">Ort (automatisch aus GPS, falls vorhanden)</Label>
-                            <Input
-                                value={locationName}
-                                onChange={e => setLocationName(e.target.value)}
-                                placeholder="z. B. Dortmund"
-                                disabled={busy}
-                            />
-                        </div>
-                        <div className="space-y-1">
-                            <Label className="text-xs">Zusätzliche Schlagwörter (Komma-getrennt)</Label>
-                            <Input
-                                value={tagsInput}
-                                onChange={e => setTagsInput(e.target.value)}
-                                placeholder="Community, Bühne, Keynote"
-                                disabled={busy}
-                            />
-                        </div>
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2.5">
-                        <div className="flex items-center gap-2.5">
-                            <Sparkles className="w-4 h-4 text-primary shrink-0" />
-                            <div>
-                                <p className="text-xs font-semibold text-foreground">
-                                    Vollständige DAM-Analyse (Kategorie, Beschreibungsvorschlag & Schlagwörter)
-                                </p>
-                                <p className="text-[11px] text-muted-foreground">
-                                    Kombiniert Bildanalyse, Lichtstimmung, EXIF-Kameradaten, Aufnahmedatum & GPS-Ort
-                                </p>
-                            </div>
-                        </div>
-                        <Switch checked={runAi} onCheckedChange={setRunAi} disabled={busy} />
-                    </div>
-
-                    {busy && (
-                        <div className="space-y-1.5">
-                            <Progress value={progress} aria-label="Upload-Fortschritt" />
-                            <p className="text-xs text-muted-foreground text-center">{statusText}</p>
-                        </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-                        <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={busy}>
-                            Abbrechen
-                        </Button>
-                        <Button type="button" onClick={handleUpload} disabled={!items.length || busy}>
-                            <Upload className="w-4 h-4 mr-2" />
-                            {busy ? 'Wird analysiert & gespeichert …' : `${items.length || ''} in Mediathek importieren`.trim()}
-                        </Button>
-                    </div>
-                </div>
-            </DialogContent>
-        </Dialog>
-    );
 }
