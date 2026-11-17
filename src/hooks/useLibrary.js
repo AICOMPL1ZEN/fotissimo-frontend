@@ -1,229 +1,460 @@
-import React, { useEffect, useState } from 'react';
-import {
-    Image, Film, Star, FolderHeart, Share2, Users, Settings,
-    X, HardDrive
-} from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { kb, user, getSpaceId, ready, store } from '@nuwacom/sdk';
+import { toast } from 'sonner';
+import { usePersisted } from '@/lib/persist.js';
+import { LEGACY_SOURCES, SOURCE } from '@/data/sample.js';
 
-const STORAGE_KEY = 'fotissimo-sidebar-collapsed';
+const unionIds = (s, c) => (Array.isArray(s) ? [...new Set([...s, ...c])] : c);
+const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
+const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
+const rowTime = r => r.updated_at || r.created_at || '';
 
-const NAV_SECTIONS = [
-    {
-        title: 'Bibliothek',
-        items: [
-            { id: 'photos', label: 'Fotos', icon: Image },
-            { id: 'videos', label: 'Videos', icon: Film },
-            { id: 'favorites', label: 'Favoriten', icon: Star },
-        ],
-    },
-    {
-        title: 'Sammlungen',
-        items: [
-            { id: 'albums', label: 'Alben', icon: FolderHeart },
-            { id: 'shared', label: 'Geteilt', icon: Share2 },
-            { id: 'people', label: 'Personen', icon: Users },
-        ],
-    },
-    {
-        title: 'System',
-        items: [
-            { id: 'settings', label: 'Einstellungen', icon: Settings },
-        ],
-    },
-];
-
-function formatStorage(bytes = 0) {
-    if (!bytes || bytes <= 0) return '0 MB';
-    const mb = bytes / (1024 * 1024);
-    if (mb < 1024) return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
-    return `${(mb / 1024).toFixed(2)} GB`;
+async function pool(items, limit, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (i < items.length) await fn(items[i++]);
+    });
+    await Promise.all(workers);
 }
 
-export default function Sidebar({
-    page = 'photos',
-    usedBytes = 0,
-    totalGb = 15,
-    menuOpen = false,
-    onMenuOpenChange = () => {},
-    collapsed: controlledCollapsed,
-}) {
-    const [internalCollapsed] = useState(() => {
-        try {
-            return localStorage.getItem(STORAGE_KEY) === '1';
-        } catch {
-            return false;
+function resolveBestImageSrc(d) {
+    const md = d?.metadata || {};
+    const candidates = [
+        md.s3Url,
+        typeof d?.url === 'string' && !d.url.startsWith('blob:') ? d.url : null,
+        d?.thumb,
+        d?.thumb_data_url,
+        d?.dataUrl,
+        d?.previewUrl,
+        md.thumb,
+        md.thumb_data_url,
+        md.dataUrl,
+        md.previewUrl,
+        md.preview,
+        md.thumbnail,
+        typeof d?.src === 'string' ? d.src : null,
+        typeof d?.url === 'string' ? d.url : null,
+    ];
+    for (const c of candidates) {
+        if (typeof c === 'string' && c.trim().length > 0) {
+            return c.trim();
         }
-    });
+    }
+    return null;
+}
 
-    // Echte Viewport-Weiche (verhindert auf S21+ zuverlässig, dass die Desktop-Sidebar neben dem Burger-Menü rendert)
-    const [isDesktop, setIsDesktop] = useState(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return true;
-        return window.matchMedia('(min-width: 768px)').matches;
-    });
+export function managedWithThumb(d) {
+    if (!d || typeof d !== 'object') return false;
+    const md = d?.metadata || {};
+    if (md.kind === 'hide' || md.kind === 'albums_config' || String(d?.name || '').startsWith('fotissimo-')) {
+        return false;
+    }
+    const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
+    const mime = String(d?.mime_type || d?.mimeType || md?.mimeType || 'image/jpeg');
+    const isMedia = /^(image|video)\//.test(mime);
+    const thumbCandidate = resolveBestImageSrc(d);
+    const hasValidThumb = typeof thumbCandidate === 'string' && (
+        thumbCandidate.startsWith('data:') ||
+        thumbCandidate.startsWith('https://') ||
+        thumbCandidate.startsWith('http://') ||
+        thumbCandidate.startsWith('blob:') ||
+        thumbCandidate.startsWith('/')
+    );
+    return hasValidSource && (hasValidThumb || isMedia);
+}
 
-    useEffect(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
-        const mql = window.matchMedia('(min-width: 768px)');
-        const onChange = (e) => {
-            setIsDesktop(e.matches);
-            if (e.matches) onMenuOpenChange(false);
-        };
-        setIsDesktop(mql.matches);
-        if (mql.addEventListener) {
-            mql.addEventListener('change', onChange);
-            return () => mql.removeEventListener('change', onChange);
-        }
-        mql.addListener(onChange);
-        return () => mql.removeListener(onChange);
-    }, [onMenuOpenChange]);
+export function buildFromDetail(d) {
+    const md = d?.metadata || {};
+    const fm = md.fileMeta || {};
+    const createdAt = md.uploadedAt || d?.updated_at || d?.created_at || new Date().toISOString();
+    const bestSrc = resolveBestImageSrc(d);
+    const fileSize = Number(fm.fileSize ?? d?.size ?? d?.size_bytes ?? md.size ?? 0) || 0;
 
-    const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
-
-    // Escape schließt die mobile Schublade, Hintergrund-Scrollen sperren
-    useEffect(() => {
-        if (!menuOpen || isDesktop) return undefined;
-        const onKey = (e) => {
-            if (e.key === 'Escape') onMenuOpenChange(false);
-        };
-        const prevOverflow = document.body.style.overflow;
-        document.body.style.overflow = 'hidden';
-        window.addEventListener('keydown', onKey);
-        return () => {
-            document.body.style.overflow = prevOverflow;
-            window.removeEventListener('keydown', onKey);
-        };
-    }, [menuOpen, isDesktop, onMenuOpenChange]);
-
-    const activeId = page?.startsWith('album/') ? 'albums' : page;
-    const totalBytes = totalGb * 1024 * 1024 * 1024;
-    const pct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
-
-    const navigate = (id) => {
-        window.location.hash = `#${id}`;
-        onMenuOpenChange(false);
+    return {
+        id: `kb-${String(d.id).replace(/^kb-/, '')}`,
+        kbId: String(d.id).replace(/^kb-/, ''),
+        kind: md.kind === 'video' || (d.mime_type || d.mimeType || '').startsWith('video/') ? 'video' : 'photo',
+        title: md.title || d.title || d.name || 'Unbenannt',
+        dateIso: fm.dateTaken || md.dateIso || createdAt,
+        ratio: fm.width && fm.height ? fm.width / fm.height : (md.ratio || 1),
+        place: md.place || '',
+        people: Array.isArray(md.people) ? md.people : [],
+        tags: Array.isArray(md.tags) ? md.tags : [],
+        albumIds: Array.isArray(md.albumIds) ? md.albumIds : [],
+        notes: md.notes || md.description || '',
+        rating: Number(md.rating || 0) || 0,
+        favorite: Boolean(md.favorite),
+        src: bestSrc,
+        thumb: bestSrc,
+        url: bestSrc,
+        previewUrl: bestSrc,
+        dataUrl: bestSrc,
+        kbHref: bestSrc,
+        mimeType: d.mime_type || d.mimeType || fm.mimeType || 'image/jpeg',
+        size: fileSize,
+        uploadedBy: md.uploadedBy || '',
+        uploadedById: md.uploadedById || null,
+        uploadedAt: md.uploadedAt || createdAt,
+        createdAt,
+        aiTags: Array.isArray(md.aiTags) ? md.aiTags : [],
+        aiCaption: md.aiCaption || '',
+        aiText: md.aiText || '',
+        meta: {
+            ...fm,
+            fileSize,
+            mimeType: fm.mimeType || d.mime_type || d.mimeType || 'image/jpeg',
+        },
+        history: Array.isArray(md.history) ? md.history : [],
     };
+}
 
-    const renderNavContent = (compact = false) => (
-        <div className="flex flex-col h-full justify-between">
-            <div className="p-2.5 space-y-5 overflow-y-auto">
-                {NAV_SECTIONS.map((section, idx) => (
-                    <div key={section.title} className="space-y-1">
-                        {!compact ? (
-                            <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                                {section.title}
-                            </div>
-                        ) : (
-                            idx > 0 && <div className="mx-2 my-1 border-t border-border" aria-hidden="true" />
-                        )}
-                        <ul className="space-y-0.5">
-                            {section.items.map((item) => {
-                                const Icon = item.icon;
-                                const active = activeId === item.id;
-                                return (
-                                    <li key={item.id}>
-                                        <button
-                                            type="button"
-                                            onClick={() => navigate(item.id)}
-                                            aria-current={active ? 'page' : undefined}
-                                            title={compact ? item.label : undefined}
-                                            className={[
-                                                'w-full flex items-center gap-3 rounded-lg text-sm transition-colors',
-                                                compact ? 'justify-center px-0 py-2.5' : 'px-3 py-2',
-                                                active
-                                                    ? 'bg-primary/15 text-primary font-semibold'
-                                                    : 'text-foreground/80 hover:bg-muted hover:text-foreground',
-                                            ].join(' ')}
-                                        >
-                                            <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                            {!compact && <span className="truncate">{item.label}</span>}
-                                        </button>
-                                    </li>
-                                );
-                            })}
-                        </ul>
-                    </div>
-                ))}
-            </div>
+export function compactOverlay(overlay, removedKbIds, budget = 60000) {
+    const out = {};
+    for (const [id, v] of Object.entries(overlay)) {
+        if (removedKbIds.has(id.replace(/^kb-/, '')) || removedKbIds.has(id)) continue;
+        const next = { ...v };
+        if (next.aiText) next.aiText = next.aiText.slice(0, 400);
+        if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
+        if (next.history) next.history = next.history.slice(-8);
+        out[id] = next;
+    }
+    const size = () => JSON.stringify(out).length;
+    if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
+    if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
+    return out;
+}
 
-            {/* Speicherplatz-Anzeige unten */}
-            <div className="p-3 border-t border-border">
-                {compact ? (
-                    <div
-                        className="flex items-center justify-center py-1 text-muted-foreground"
-                        title={`Speicher: ${formatStorage(usedBytes)} von ${totalGb} GB belegt (${pct} %)`}
-                    >
-                        <HardDrive className="w-4 h-4" />
-                    </div>
-                ) : (
-                    <div className="rounded-md bg-muted/60 p-3 space-y-2 text-xs">
-                        <div className="flex items-center justify-between text-muted-foreground">
-                            <span className="font-semibold text-foreground flex items-center gap-1.5">
-                                <HardDrive className="w-3.5 h-3.5 text-primary" />
-                                Speicher
-                            </span>
-                            <span>{pct}%</span>
-                        </div>
-                        <div className="w-full h-1.5 bg-background rounded-full overflow-hidden">
-                            <div
-                                className="h-full bg-primary transition-all"
-                                style={{ width: `${pct}%` }}
-                            />
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">
-                            {formatStorage(usedBytes)} von {totalGb} GB belegt
-                        </div>
-                    </div>
-                )}
-            </div>
-        </div>
+export default function useLibrary() {
+    const [me, setMe] = useState(null);
+    const [spaceId, setSpaceId] = useState(null);
+    const [session, setSession] = useState([]);
+    const [details, setDetails] = useState({});
+    const [candidates, setCandidates] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [backgroundDone, setBackgroundDone] = useState(false);
+    const [error, setError] = useState(null);
+    const [kbHidden, setKbHidden] = useState({ ids: [], before: null });
+    const [favIds, setFavIds] = usePersisted('favIds', [], unionIds);
+    const [hiddenIds, setHiddenIds] = usePersisted('hiddenIds', [], unionIds);
+    const [hiddenBefore, setHiddenBefore] = usePersisted('hiddenBefore', null, maxIso);
+    const [overlay, setOverlay] = usePersisted('photoMeta', {}, mergeObj);
+    const tried = useRef(new Set());
+    const spaceRef = useRef(null);
+
+    const hydrate = useCallback(async (rows, limit) => {
+        const todo = rows.filter(r => !tried.current.has(r.id));
+        todo.forEach(r => tried.current.add(r.id));
+        let buffer = {};
+        let n = 0;
+        const flush = () => {
+            const b = buffer;
+            buffer = {};
+            if (Object.keys(b).length) setDetails(prev => ({ ...prev, ...b }));
+        };
+        await pool(todo, limit, async r => {
+            try {
+                const d = (r?.thumb || r?.metadata?.thumb) ? r : await kb.get(r.id);
+                if (managedWithThumb(d)) {
+                    const e = buildFromDetail(d, spaceRef.current);
+                    buffer[e.id] = e;
+                }
+            } catch (e) {
+                tried.current.delete(r.id);
+                console.warn('Fotissimo: Asset konnte nicht geladen werden', r.id, e?.message);
+            }
+            if (++n % 8 === 0) flush();
+        });
+        flush();
+    }, []);
+
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            try {
+                const [info, sid] = await Promise.all([user.me(), getSpaceId().catch(() => null)]);
+                if (!alive) return;
+                spaceRef.current = sid;
+                setMe(info);
+                setSpaceId(sid);
+                const rows = [];
+                let cursor = null;
+                do {
+                    const page = await kb.search('', { limit: 100, cursor });
+                    const list = page?.data || page?.items || [];
+                    rows.push(...list);
+                    cursor = page?.hasMore ? page.nextCursor : null;
+                } while (cursor && rows.length < 5000);
+
+                if (info?.id) {
+                    const prefix = `fotissimo-hide-${info.id}-`;
+                    const ids = new Set();
+                    let before = null;
+                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
+                        const md = (await kb.get(m.id)).metadata || {};
+                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
+                        (md.ids || []).forEach(x => ids.add(x));
+                        before = maxIso(before, md.before);
+                    });
+                    if (!alive) return;
+                    setKbHidden({ ids: [...ids], before });
+                }
+
+                const cands = rows
+                    .filter(r => managedWithThumb(r))
+                    .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
+                setCandidates(cands);
+                await ready;
+
+                const serverFavIds = cands
+                    .filter(r => r?.metadata?.favorite === true)
+                    .map(r => `kb-${String(r.id).replace(/^kb-/, '')}`);
+                if (serverFavIds.length > 0) {
+                    setFavIds(prev => [...new Set([...(Array.isArray(prev) ? prev : []), ...serverFavIds])]);
+                }
+
+                const storedFavs = store.get('favIds', []);
+                const fav = new Set([...(Array.isArray(storedFavs) ? storedFavs : []), ...serverFavIds]);
+                const weekAgo = Date.now() - 7 * 864e5;
+                const prio = cands.filter((r, i) => i < 50 || fav.has(`kb-${r.id}`) || Date.parse(rowTime(r)) >= weekAgo);
+                await hydrate(prio, 4);
+                if (!alive) return;
+                setLoading(false);
+                await hydrate(cands, 2);
+                if (alive) setBackgroundDone(true);
+            } catch (e) {
+                if (alive) {
+                    setError(e);
+                    setLoading(false);
+                    setBackgroundDone(true);
+                }
+            }
+        })();
+        return () => { alive = false; };
+    }, [hydrate, setFavIds]);
+
+    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
+    const cutoff = maxIso(hiddenBefore, kbHidden.before);
+
+    const photos = useMemo(() => {
+        const map = new Map();
+        session.forEach(e => map.set(e.id, e));
+        Object.values(details).forEach(e => {
+            if (!map.has(e.id)) {
+                map.set(e.id, e);
+            } else {
+                const sess = map.get(e.id);
+                const best = e.thumb || e.src || sess.thumb || sess.src || null;
+                map.set(e.id, { ...e, ...sess, src: best, thumb: best, url: best, previewUrl: best, kbHref: best });
+            }
+        });
+        const fav = new Set(favIds);
+        return [...map.values()]
+            .filter(e => !(hiddenSet.has(e.kbId) || hiddenSet.has(e.id) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
+            .map(e => {
+                const localPatch = overlay[e.id] || {};
+                const isFav = localPatch.favorite !== undefined ? Boolean(localPatch.favorite) : (fav.has(e.id) || Boolean(e.favorite));
+                const bestImg = localPatch.thumb || localPatch.src || e.thumb || e.src || e.url || null;
+                return {
+                    ...e,
+                    ...localPatch,
+                    src: bestImg,
+                    thumb: bestImg,
+                    url: bestImg,
+                    previewUrl: bestImg,
+                    kbHref: bestImg,
+                    favorite: isFav,
+                };
+            })
+            .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
+    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+
+    const usedBytes = useMemo(
+        () => photos.reduce((s, p) => s + (Number(p.meta?.fileSize ?? p.size ?? 0) || 0), 0),
+        [photos]
     );
 
-    if (isDesktop) {
-        return (
-            <aside
-                aria-label="Hauptnavigation"
-                style={{ width: isCollapsed ? '4rem' : '15rem' }}
-                className="flex flex-col shrink-0 border-r border-border bg-card/50 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 ease-in-out select-none"
-            >
-                {renderNavContent(isCollapsed)}
-            </aside>
-        );
-    }
+    const syncPhotoMetadataToServer = useCallback(async (entryId, patch = {}) => {
+        const cleanId = String(entryId || '').replace(/^kb-/, '');
+        const normId = `kb-${cleanId}`;
+        const currentPhoto =
+            session.find(p => p.id === normId || p.kbId === cleanId) ||
+            details[normId] ||
+            null;
+        const currentOverlay = overlay[normId] || {};
+        const merged = { ...(currentPhoto || {}), ...currentOverlay, ...patch };
+        const bestThumb = merged.thumb || merged.src || merged.url || null;
 
-    if (!menuOpen) {
-        return null;
-    }
+        try {
+            const existingRaw = await kb.get(cleanId).catch(() => null);
+            const baseMeta = existingRaw?.metadata || {};
+            const nextMeta = {
+                ...baseMeta,
+                source: baseMeta.source || SOURCE,
+                title: merged.title || existingRaw?.title || existingRaw?.name || 'Unbenannt',
+                place: merged.place ?? baseMeta.place ?? '',
+                people: Array.isArray(merged.people) ? merged.people : (baseMeta.people || []),
+                tags: Array.isArray(merged.tags) ? merged.tags : (baseMeta.tags || []),
+                albumIds: Array.isArray(merged.albumIds) ? merged.albumIds : (baseMeta.albumIds || []),
+                notes: merged.notes ?? baseMeta.notes ?? '',
+                rating: merged.rating ?? baseMeta.rating ?? 0,
+                favorite: merged.favorite !== undefined ? Boolean(merged.favorite) : Boolean(baseMeta.favorite),
+                aiTags: Array.isArray(merged.aiTags) ? merged.aiTags : (baseMeta.aiTags || []),
+                aiCaption: merged.aiCaption ?? baseMeta.aiCaption ?? '',
+                aiText: merged.aiText ?? baseMeta.aiText ?? '',
+                history: Array.isArray(merged.history) ? merged.history.slice(-8) : (baseMeta.history || []),
+                fileMeta: { ...(baseMeta.fileMeta || {}), ...(merged.meta || {}) },
+                ...(bestThumb && !bestThumb.startsWith('blob:') ? { thumb: bestThumb } : {}),
+            };
 
-    return (
-        <div
-            className="fixed inset-0 z-50 flex"
-            style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex' }}
-        >
-            <div
-                className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
-                style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)' }}
-                onClick={() => onMenuOpenChange(false)}
-                aria-hidden="true"
-            />
-            <aside
-                aria-label="Mobile Navigation"
-                style={{ width: '18rem', maxWidth: '85vw', zIndex: 10 }}
-                className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border h-full flex flex-col shadow-2xl"
-            >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-                    <span className="font-bold text-sm text-foreground">Navigation</span>
-                    <button
-                        type="button"
-                        onClick={() => onMenuOpenChange(false)}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted"
-                        aria-label="Menü schließen"
-                    >
-                        <X className="w-4 h-4" />
-                    </button>
-                </div>
-                <div className="flex-1 min-h-0 overflow-y-auto">
-                    {renderNavContent(false)}
-                </div>
-            </aside>
-        </div>
-    );
+            await kb.save({
+                id: cleanId,
+                name: nextMeta.title,
+                title: nextMeta.title,
+                mimeType: merged.mimeType || existingRaw?.mimeType || existingRaw?.mime_type || 'image/jpeg',
+                size: Number(merged.meta?.fileSize ?? merged.size ?? existingRaw?.size ?? 0) || 0,
+                thumb: bestThumb && !bestThumb.startsWith('blob:') ? bestThumb : (existingRaw?.thumb || baseMeta.thumb || null),
+                metadata: nextMeta,
+                createdAt: merged.createdAt || existingRaw?.created_at || new Date().toISOString(),
+            });
+        } catch (err) {
+            console.warn('[useLibrary] Server-Sync für Foto-Metadaten fehlgeschlagen:', cleanId, err?.message);
+        }
+    }, [session, details, overlay]);
+
+    const addPhotos = useCallback(entries => {
+        setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
+        setDetails(prev => {
+            const next = { ...prev };
+            for (const e of entries) {
+                if (e && e.id) next[e.id] = e;
+            }
+            return next;
+        });
+    }, []);
+
+    const toggleFavorite = useCallback(id => {
+        const normId = id.startsWith('kb-') ? id : `kb-${id}`;
+        const currentPhoto = photos.find(p => p.id === normId);
+        const nextFav = !(currentPhoto ? currentPhoto.favorite : favIds.includes(normId));
+
+        setFavIds(prev => (nextFav ? [...new Set([...prev, normId])] : prev.filter(x => x !== normId)));
+        setOverlay(prev => compactOverlay({ ...prev, [normId]: { ...(prev[normId] || {}), favorite: nextFav } }, hiddenSet));
+        setDetails(prev => (prev[normId] ? { ...prev, [normId]: { ...prev[normId], favorite: nextFav } } : prev));
+
+        syncPhotoMetadataToServer(normId, { favorite: nextFav });
+    }, [photos, favIds, setFavIds, setOverlay, hiddenSet, syncPhotoMetadataToServer]);
+
+    const updateEntry = useCallback((id, patch) => {
+        const normId = id.startsWith('kb-') ? id : `kb-${id}`;
+        setOverlay(prev => compactOverlay({ ...prev, [normId]: { ...(prev[normId] || {}), ...patch } }, hiddenSet));
+        setDetails(prev => (prev[normId] ? { ...prev, [normId]: { ...prev[normId], ...patch } } : prev));
+        setSession(prev => prev.map(p => (p.id === normId ? { ...p, ...patch } : p)));
+
+        syncPhotoMetadataToServer(normId, patch);
+    }, [setOverlay, hiddenSet, syncPhotoMetadataToServer]);
+
+    const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
+        if (!me?.id) return;
+        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
+            mimeType: 'application/json',
+            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
+        });
+    }, [me]);
+
+    const remove = useCallback(async (kbIds = [], entryIds = []) => {
+        const rawIds = [...new Set([...kbIds, ...entryIds].filter(Boolean))];
+        if (!rawIds.length) return;
+
+        const kbIdSet = new Set(rawIds.map(x => String(x).replace(/^kb-/, '')));
+        const entryIdSet = new Set([
+            ...rawIds,
+            ...[...kbIdSet].map(x => `kb-${x}`),
+        ]);
+
+        setSession(prev => prev.filter(p => !entryIdSet.has(p.id) && !kbIdSet.has(p.kbId)));
+        setDetails(prev => {
+            const next = { ...prev };
+            for (const key of Object.keys(next)) {
+                if (entryIdSet.has(key) || kbIdSet.has(next[key]?.kbId)) {
+                    delete next[key];
+                }
+            }
+            return next;
+        });
+        setCandidates(prev => prev.filter(r => !kbIdSet.has(r.id) && !entryIdSet.has(r.id)));
+        setFavIds(prev => prev.filter(id => !entryIdSet.has(id) && !kbIdSet.has(id)));
+        setOverlay(prev => compactOverlay(prev, new Set([...kbIdSet, ...entryIdSet])));
+
+        const deleteFn = typeof kb.remove === 'function'
+            ? kb.remove.bind(kb)
+            : typeof kb.delete === 'function'
+                ? kb.delete.bind(kb)
+                : typeof kb.del === 'function'
+                    ? kb.del.bind(kb)
+                    : null;
+
+        if (deleteFn) {
+            await pool([...kbIdSet], 4, async id => {
+                try {
+                    await deleteFn(id);
+                } catch (e) {
+                    console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback aktiv', id, e?.message);
+                    setHiddenIds(prev => [...new Set([...prev, id])]);
+                }
+            });
+        } else {
+            setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
+            try {
+                await writeHideMarker({ ids: [...kbIdSet] });
+            } catch (e) {
+                console.warn('Fotissimo: Lösch-Marker konnte nicht geschrieben werden', e?.message);
+            }
+        }
+    }, [setFavIds, setOverlay, setHiddenIds, writeHideMarker]);
+
+    const hide = useCallback(async kbIds => remove(kbIds), [remove]);
+
+    const resetAll = useCallback(async () => {
+        setSession([]);
+        setDetails({});
+        setCandidates([]);
+        setFavIds([]);
+        setHiddenIds([]);
+        setHiddenBefore(null);
+        setOverlay({});
+        try {
+            if (typeof kb.clear === 'function') {
+                await kb.clear();
+            } else {
+                const now = new Date().toISOString();
+                setHiddenBefore(now);
+                await writeHideMarker({ before: now });
+            }
+            toast.success('Galerie vollständig geleert');
+        } catch (e) {
+            toast.error('Zurücksetzen fehlgeschlagen', { description: e?.message });
+        }
+    }, [setFavIds, setHiddenIds, setHiddenBefore, setOverlay, writeHideMarker]);
+
+    const ensureMore = useCallback((count = 24) => {
+        const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
+        if (next.length) hydrate(next, 4);
+    }, [candidates, hydrate]);
+
+    return {
+        me,
+        spaceId,
+        photos,
+        loading,
+        backgroundDone,
+        error,
+        usedBytes,
+        addPhotos,
+        toggleFavorite,
+        updateEntry,
+        remove,
+        hide,
+        resetAll,
+        ensureMore,
+    };
 }
