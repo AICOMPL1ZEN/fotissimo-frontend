@@ -7,7 +7,7 @@ import {
     Image, Video, Star, FolderHeart, Users, Share2, Settings,
     Cloud, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
-import { fmtBytes } from '@/lib/format.js';
+import { formatBytes } from '@/lib/exif.js';
 
 const ITEMS = [
     { id: 'photos', label: 'Fotos', icon: Image },
