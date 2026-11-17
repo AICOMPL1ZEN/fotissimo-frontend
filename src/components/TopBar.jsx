@@ -44,7 +44,7 @@ export default function TopBar({
     onToggleSidebar,
 }) {
     const [isDesktop, setIsDesktop] = useState(() =>
-        typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true
+        typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : false
     );
 
     useEffect(() => {
@@ -64,7 +64,7 @@ export default function TopBar({
                     <Button
                         variant="ghost"
                         size="icon"
-                        className="shrink-0"
+                        className="shrink-0 md:hidden"
                         onClick={onMenu}
                         aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
                         aria-expanded={!!menuOpen}
@@ -79,7 +79,7 @@ export default function TopBar({
                     <Button
                         variant="ghost"
                         size="icon"
-                        className="shrink-0"
+                        className="hidden md:inline-flex shrink-0"
                         onClick={onToggleSidebar}
                         aria-label={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
                         aria-expanded={!sidebarCollapsed}
@@ -119,7 +119,7 @@ export default function TopBar({
                     <HelpCircle className="w-5 h-5" />
                 </Button>
             </div>
-            {!isDesktop && <SearchField query={query} onQuery={onQuery} className="px-3 pb-3" />}
+            {!isDesktop && <SearchField query={query} onQuery={onQuery} className="md:hidden px-3 pb-3" />}
         </header>
     );
 }
