@@ -41,8 +41,9 @@ export default function Sidebar({
         return () => mq.removeEventListener('change', onChange);
     }, []);
 
+    const safeUsedBytes = Number(usedBytes) || 0;
     const totalBytes = totalGb * 1024 * 1024 * 1024;
-    const pct = Math.min(100, Math.round((usedBytes / totalBytes) * 100));
+    const pct = Math.min(100, Math.round((safeUsedBytes / totalBytes) * 100));
 
     const go = id => {
         location.hash = `#${id}`;
@@ -87,11 +88,11 @@ export default function Sidebar({
                         </div>
                         <Progress value={pct} aria-label="Speicherauslastung" />
                         <p className="text-[11px] text-muted-foreground">
-                            {fmtBytes(usedBytes)} von {totalGb} GB belegt
+                            {formatBytes(safeUsedBytes)} von {totalGb} GB belegt
                         </p>
                     </div>
                 ) : (
-                    <div className="flex justify-center py-1" title={`${fmtBytes(usedBytes)} von ${totalGb} GB (${pct}%)`}>
+                    <div className="flex justify-center py-1" title={`${formatBytes(safeUsedBytes)} von ${totalGb} GB (${pct}%)`}>
                         <Cloud className="w-4 h-4 text-muted-foreground" aria-hidden />
                     </div>
                 )}
@@ -137,7 +138,7 @@ export default function Sidebar({
     return (
         <aside
             aria-label="Seitenleiste"
-            className={`shrink-0 border-r border-border bg-card/40 transition-all duration-200 ${
+            className={`hidden md:block shrink-0 border-r border-border bg-card/40 transition-all duration-200 ${
                 collapsed ? 'w-16' : 'w-60'
             }`}
         >
