@@ -26,7 +26,7 @@ import {
     Users,
     Trash2,
 } from 'lucide-react';
-import { imageThumb, videoPoster } from '@/lib/thumbs.js';
+import { imageThumb, videoPoster, draw } from '@/lib/thumbs.js';
 import { readExif, formatBytes } from '@/lib/exif.js';
 import { analyzeImage } from '@/lib/analyze.js';
 import { buildFromDetail } from '@/hooks/useLibrary.js';
@@ -77,27 +77,51 @@ export async function persist(file, fields, me, spaceId) {
         aiText: fields.ai?.text || '',
         aiAnalyzedAt: fields.ai ? uploadedAt : null,
     };
-    const saved = await kb.save(file.name, file, { mimeType, metadata });
+    const saved = await kb.save(file.name, file, { mimeType, thumb: fields.thumb, metadata });
     const id = saved?.id;
     const remoteUrl =
         (typeof saved?.url === 'string' && saved.url.startsWith('http') ? saved.url : null) ||
         saved?.metadata?.s3Url ||
         null;
+    const bestSrc = remoteUrl || fields.thumb;
     const entry = buildFromDetail(
-        { id, name: file.name, mime_type: mimeType, created_at: uploadedAt, thumb: fields.thumb, metadata },
+        { id, name: file.name, mime_type: mimeType, created_at: uploadedAt, thumb: bestSrc, metadata },
         spaceId
     );
-    return { ...entry, src: remoteUrl || fields.thumb, thumb: fields.thumb };
+    return {
+        ...entry,
+        src: bestSrc,
+        thumb: bestSrc,
+        url: bestSrc,
+        previewUrl: bestSrc,
+        dataUrl: bestSrc,
+        kbHref: bestSrc,
+    };
 }
 
-async function prepare(file) {
+async function prepare(item) {
+    const { file, previewUrl, capturedThumb, capturedWidth, capturedHeight } = item;
     const mimeType = resolveMimeType(file);
     const isVideo = VIDEO_TYPES.includes(mimeType) || mimeType.startsWith('video/');
     const isImage = IMAGE_TYPES.includes(mimeType) || mimeType.startsWith('image/');
     if (!isVideo && !isImage) throw new Error(`Format nicht unterstützt (${file.name})`);
     if (file.size > FILE_MAX_BYTES) throw new Error('Größer als 25 MB');
-    const preview = isVideo ? await videoPoster(file) : await imageThumb(file);
-    if (isVideo && preview.duration > VIDEO_MAX_SECONDS) throw new Error('Länger als 120 Sekunden');
+
+    let preview;
+    if (isVideo) {
+        preview = await videoPoster(file);
+        if (preview.duration > VIDEO_MAX_SECONDS) throw new Error('Länger als 120 Sekunden');
+    } else if (capturedThumb && capturedThumb.startsWith('data:image/')) {
+        // Direkt das bereits aus dem sichtbaren <img>-Element im Dialog erzeugte HD-Thumbnail nutzen!
+        preview = {
+            thumb: capturedThumb,
+            width: capturedWidth || 1280,
+            height: capturedHeight || 960,
+        };
+    } else {
+        preview = await imageThumb(file, 1280, 0.82, previewUrl);
+    }
+
     let exif = {};
     if (mimeType === 'image/jpeg') {
         try {
@@ -134,7 +158,7 @@ const ACCEPT_STRING = [
 ].join(',');
 
 export default function UploadDialog({ open, onOpenChange, me, spaceId, onUploaded }) {
-    const [items, setItems] = useState([]); // [{ id, file, previewUrl, isVideo }]
+    const [items, setItems] = useState([]);
     const [consent, setConsent] = useState(false);
     const [place, setPlace] = useState('');
     const [people, setPeople] = useState('');
@@ -145,7 +169,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
 
     const mark = (id, s) => setStatus(prev => ({ ...prev, [id]: s }));
 
-    // Object-URLs sauber aufräumen, wenn Dialog geschlossen wird
     useEffect(() => {
         if (!open && !busy) {
             items.forEach(it => {
@@ -180,10 +203,34 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                     file,
                     previewUrl,
                     isVideo,
+                    capturedThumb: null,
+                    capturedWidth: 0,
+                    capturedHeight: 0,
                 });
             }
             return [...prev, ...additions];
         });
+    }
+
+    // Sobald das Vorschau-<img> im Dialog geladen ist, sichern wir sofort die echten Pixel als HD-WebP!
+    function handlePreviewLoaded(id, imgEl) {
+        if (!imgEl) return;
+        try {
+            const w = imgEl.naturalWidth || imgEl.width || 1280;
+            const h = imgEl.naturalHeight || imgEl.height || 960;
+            const capturedThumb = draw(imgEl, w, h, 1280, 0.82);
+            if (capturedThumb && capturedThumb.startsWith('data:image/')) {
+                setItems(prev =>
+                    prev.map(it =>
+                        it.id === id
+                            ? { ...it, capturedThumb, capturedWidth: w, capturedHeight: h }
+                            : it
+                    )
+                );
+            }
+        } catch (err) {
+            console.warn('[Fotissimo] Direkt-Capture aus Vorschau fehlgeschlagen:', err);
+        }
     }
 
     function removeItem(id) {
@@ -219,10 +266,11 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
             .filter(Boolean);
 
         for (let i = 0; i < items.length; i++) {
-            const { id, file } = items[i];
+            const currentItem = items[i];
+            const { id, file } = currentItem;
             try {
                 mark(id, { state: 'work', text: 'HD-Vorschau & EXIF …' });
-                const prep = await prepare(file);
+                const prep = await prepare(currentItem);
 
                 mark(id, { state: 'work', text: 'KI-Analyse …' });
                 let aiResult = null;
@@ -284,7 +332,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                 </DialogHeader>
 
                 <div className="space-y-4">
-                    {/* Verstecktes Datei-Input */}
                     <input
                         ref={inputRef}
                         id="up-files"
@@ -299,7 +346,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                         }}
                     />
 
-                    {/* Moderne Drag-&-Drop-Zone */}
                     <div
                         role="button"
                         tabIndex={busy ? -1 : 0}
@@ -345,7 +391,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                         </p>
                     </div>
 
-                    {/* Ausgewählte Dateien als Thumbnail-Liste */}
                     {items.length > 0 && (
                         <div className="space-y-2">
                             <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
@@ -377,14 +422,18 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                                     const s = status[it.id];
                                     return (
                                         <li key={it.id} className="flex items-center gap-3 p-2.5 text-sm">
-                                            {/* Mini-Vorschau */}
                                             <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-md bg-muted border border-border flex items-center justify-center">
                                                 {it.isVideo ? (
                                                     <Film className="h-5 w-5 text-muted-foreground" />
-                                                ) : it.previewUrl ? (
+                                                ) : (it.capturedThumb || it.previewUrl) ? (
                                                     <img
-                                                        src={it.previewUrl}
+                                                        src={it.capturedThumb || it.previewUrl}
                                                         alt={it.file.name}
+                                                        onLoad={e => {
+                                                            if (!it.capturedThumb) {
+                                                                handlePreviewLoaded(it.id, e.currentTarget);
+                                                            }
+                                                        }}
                                                         className="h-full w-full object-cover"
                                                     />
                                                 ) : (
@@ -392,7 +441,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                                                 )}
                                             </div>
 
-                                            {/* Dateiname & Größe */}
                                             <div className="flex-1 min-w-0">
                                                 <p className="font-medium text-foreground truncate">{it.file.name}</p>
                                                 <p className="text-xs text-muted-foreground">
@@ -401,7 +449,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                                                 </p>
                                             </div>
 
-                                            {/* Status-Icon oder Entfernen-Button */}
                                             <div className="shrink-0 flex items-center gap-2">
                                                 {s?.state === 'work' && (
                                                     <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-foreground">
@@ -442,7 +489,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                         </div>
                     )}
 
-                    {/* Metadaten-Felder für den gesamten Batch */}
                     <div className="grid sm:grid-cols-2 gap-3 pt-1">
                         <div className="space-y-1.5">
                             <Label htmlFor="up-place" className="inline-flex items-center gap-1.5">
@@ -472,7 +518,6 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                         </div>
                     </div>
 
-                    {/* Einwilligungs-Box */}
                     <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5">
                         <Checkbox
                             id="up-consent"
