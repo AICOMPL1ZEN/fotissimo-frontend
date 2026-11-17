@@ -54,11 +54,33 @@ export default function Sidebar({
         }
     });
 
+    // Echte Viewport-Weiche (verhindert auf S21+ zuverlässig, dass die Desktop-Sidebar neben dem Burger-Menü rendert)
+    const [isDesktop, setIsDesktop] = useState(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return true;
+        return window.matchMedia('(min-width: 768px)').matches;
+    });
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+        const mql = window.matchMedia('(min-width: 768px)');
+        const onChange = (e) => {
+            setIsDesktop(e.matches);
+            if (e.matches) onMenuOpenChange(false);
+        };
+        setIsDesktop(mql.matches);
+        if (mql.addEventListener) {
+            mql.addEventListener('change', onChange);
+            return () => mql.removeEventListener('change', onChange);
+        }
+        mql.addListener(onChange);
+        return () => mql.removeListener(onChange);
+    }, [onMenuOpenChange]);
+
     const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
 
     // Escape schließt die mobile Schublade, Hintergrund-Scrollen sperren
     useEffect(() => {
-        if (!menuOpen) return undefined;
+        if (!menuOpen || isDesktop) return undefined;
         const onKey = (e) => {
             if (e.key === 'Escape') onMenuOpenChange(false);
         };
@@ -69,7 +91,7 @@ export default function Sidebar({
             document.body.style.overflow = prevOverflow;
             window.removeEventListener('keydown', onKey);
         };
-    }, [menuOpen, onMenuOpenChange]);
+    }, [menuOpen, isDesktop, onMenuOpenChange]);
 
     const activeId = page?.startsWith('album/') ? 'albums' : page;
     const totalBytes = totalGb * 1024 * 1024 * 1024;
@@ -155,49 +177,53 @@ export default function Sidebar({
         </div>
     );
 
-    return (
-        <>
-            {/* Desktop-Sidebar (ab md): ein- und ausklappbar über TopBar */}
+    if (isDesktop) {
+        return (
             <aside
                 aria-label="Hauptnavigation"
-                className={[
-                    'hidden md:flex md:flex-col md:shrink-0 border-r border-border bg-card/50',
-                    'sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 ease-in-out select-none',
-                    isCollapsed ? 'w-16' : 'w-60',
-                ].join(' ')}
+                style={{ width: isCollapsed ? '4rem' : '15rem' }}
+                className="flex flex-col shrink-0 border-r border-border bg-card/50 sticky top-16 h-[calc(100vh-4rem)] transition-[width] duration-200 ease-in-out select-none"
             >
                 {renderNavContent(isCollapsed)}
             </aside>
+        );
+    }
 
-            {/* Mobile Off-Canvas-Sidebar (unter md): ein- und ausklappbar per Overlay */}
-            {menuOpen && (
-                <div className="fixed inset-0 z-50 md:hidden flex">
-                    <div
-                        className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
+    if (!menuOpen) {
+        return null;
+    }
+
+    return (
+        <div
+            className="fixed inset-0 z-50 flex"
+            style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex' }}
+        >
+            <div
+                className="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
+                style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)' }}
+                onClick={() => onMenuOpenChange(false)}
+                aria-hidden="true"
+            />
+            <aside
+                aria-label="Mobile Navigation"
+                style={{ width: '18rem', maxWidth: '85vw', zIndex: 10 }}
+                className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border h-full flex flex-col shadow-2xl"
+            >
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                    <span className="font-bold text-sm text-foreground">Navigation</span>
+                    <button
+                        type="button"
                         onClick={() => onMenuOpenChange(false)}
-                        aria-hidden="true"
-                    />
-                    <aside
-                        aria-label="Mobile Navigation"
-                        className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border h-full flex flex-col shadow-2xl"
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted"
+                        aria-label="Menü schließen"
                     >
-                        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-                            <span className="font-bold text-sm text-foreground">Navigation</span>
-                            <button
-                                type="button"
-                                onClick={() => onMenuOpenChange(false)}
-                                className="inline-flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted"
-                                aria-label="Menü schließen"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-                        <div className="flex-1 min-h-0">
-                            {renderNavContent(false)}
-                        </div>
-                    </aside>
+                        <X className="w-4 h-4" />
+                    </button>
                 </div>
-            )}
-        </>
+                <div className="flex-1 min-h-0 overflow-y-auto">
+                    {renderNavContent(false)}
+                </div>
+            </aside>
+        </div>
     );
 }
