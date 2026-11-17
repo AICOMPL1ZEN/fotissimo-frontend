@@ -8,6 +8,17 @@ function blobToDataUrl(blob) {
 }
 
 export function draw(source, maxDim = 720, quality = 0.82) {
+    if (!source) {
+        throw new Error('Keine Bildquelle übergeben');
+    }
+
+    // Schutz gegen HTMLImageElement im 'broken' oder unvollständigen Status
+    if (typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement) {
+        if (!source.complete || source.naturalWidth === 0 || source.naturalHeight === 0) {
+            throw new Error('HTMLImageElement ist noch nicht dekodiert oder im broken state');
+        }
+    }
+
     const srcW = Number(source?.naturalWidth || source?.videoWidth || source?.width || 0);
     const srcH = Number(source?.naturalHeight || source?.videoHeight || source?.height || 0);
 
@@ -45,51 +56,66 @@ export async function imageThumb(file, maxDim = 720, quality = 0.82) {
         return { dataUrl: '', thumb: '', width: 0, height: 0, ratio: 1 };
     }
 
-    // 1. Moderner, robuster Weg (besonders für Android Chrome / Samsung S21+)
+    // 1. Moderner, robuster Weg via createImageBitmap (Hardware-beschleunigt auf Android Chrome / S21+)
     if (typeof createImageBitmap === 'function') {
+        let bitmap = null;
         try {
-            const bitmap = await createImageBitmap(file);
-            try {
-                const res = draw(bitmap, maxDim, quality);
-                if (typeof bitmap.close === 'function') bitmap.close();
-                return res;
-            } catch (err) {
-                if (typeof bitmap.close === 'function') bitmap.close();
-                throw err;
-            }
+            bitmap = await createImageBitmap(file);
+            const res = draw(bitmap, maxDim, quality);
+            if (typeof bitmap.close === 'function') bitmap.close();
+            return res;
         } catch (bitmapErr) {
+            if (bitmap && typeof bitmap.close === 'function') {
+                try { bitmap.close(); } catch {}
+            }
             console.warn('[thumbs] createImageBitmap Fallback aktiv:', bitmapErr?.message);
         }
     }
 
-    // 2. Klassischer Weg über FileReader DataURL + HTMLImageElement (verhindert vorzeitiges blob:-Revoke)
+    // 2. Klassischer Weg über ObjectURL + explizites img.decode() (verhindert 'broken state' bei drawImage)
+    let objectUrl = '';
     try {
-        const rawDataUrl = await blobToDataUrl(file);
-        const img = await new Promise((resolve, reject) => {
-            const el = new Image();
-            el.decoding = 'async';
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('Bild konnte im Browser nicht dekodiert werden'));
-            el.src = rawDataUrl;
+        objectUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.decoding = 'async';
+
+        await new Promise((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Bild konnte im Browser nicht geladen werden'));
+            img.src = objectUrl;
         });
 
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            return draw(img, maxDim, quality);
+        if (typeof img.decode === 'function') {
+            try {
+                await img.decode();
+            } catch {
+                // Falls decode() fehlschlägt, prüft der nächste Schritt naturalWidth/complete
+            }
         }
+
+        if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const res = draw(img, maxDim, quality);
+            URL.revokeObjectURL(objectUrl);
+            return res;
+        }
+        URL.revokeObjectURL(objectUrl);
     } catch (imgErr) {
+        if (objectUrl) {
+            try { URL.revokeObjectURL(objectUrl); } catch {}
+        }
         console.warn('[thumbs] HTMLImageElement Fallback aktiv:', imgErr?.message);
     }
 
-    // 3. Notfall-Fallback: Originaldatei direkt als Data-URL verwenden, damit der Upload niemals abbricht
+    // 3. Notfall-Fallback: Originaldatei an Server übergeben (Server generiert 1280px WebP per sharp)
     try {
         const fallbackUrl = await blobToDataUrl(file);
         return {
             dataUrl: fallbackUrl,
             thumb: fallbackUrl,
-            width: 800,
-            height: 600,
-            thumbWidth: 800,
-            thumbHeight: 600,
+            width: 1280,
+            height: 960,
+            thumbWidth: 1280,
+            thumbHeight: 960,
             ratio: 4 / 3,
         };
     } catch {
