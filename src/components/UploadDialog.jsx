@@ -1,217 +1,357 @@
-function loadImageFromUrl(url, timeoutMs = 20000) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const timer = setTimeout(() => {
-      img.onload = null;
-      img.onerror = null;
-      reject(new Error('Zeitüberschreitung beim Laden des Bildes.'));
-    }, timeoutMs);
+import React, { useState, useRef } from 'react';
+import {
+    Dialog, DialogContent, DialogHeader, DialogTitle,
+    Button, Input, Progress, Switch, Label,
+} from '@shadcn/ui';
+import { Upload, X, Image as ImageIcon, Film, Sparkles, CheckCircle2, AlertCircle } from 'lucide-react';
+import { toast } from 'sonner';
+import { imageThumb, videoPoster, readFileAsDataUrl } from '@/lib/thumbs.js';
+import { readExif, formatBytes } from '@/lib/exif.js';
+import { analyzeImage } from '@/lib/analyze.js';
 
-    img.onload = () => {
-      clearTimeout(timer);
-      if (typeof img.decode === 'function') {
-        img.decode().then(() => resolve(img)).catch(() => resolve(img));
-      } else {
-        resolve(img);
-      }
-    };
-    img.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('Bild konnte nicht über URL geladen werden.'));
-    };
-    img.src = url;
-  });
-}
+export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
+    const [files, setFiles] = useState([]);
+    const [photographer, setPhotographer] = useState('');
+    const [eventTitle, setEventTitle] = useState('');
+    const [locationName, setLocationName] = useState('');
+    const [tagsInput, setTagsInput] = useState('');
+    const [runAi, setRunAi] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState(0);
+    const [statusText, setStatusText] = useState('');
+    const [dragOver, setDragOver] = useState(false);
+    const inputRef = useRef(null);
 
-export function readFileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Datei konnte nicht per FileReader gelesen werden.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function once(el, event, ms = 15000) {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('Video konnte nicht gelesen werden.')), ms);
-    el.addEventListener(event, () => { clearTimeout(t); resolve(); }, { once: true });
-    el.addEventListener('error', () => { clearTimeout(t); reject(new Error('Video-Format wird vom Browser nicht unterstützt.')); }, { once: true });
-  });
-}
-
-function encodeCanvas(canvas, quality) {
-  try {
-    const webp = canvas.toDataURL('image/webp', quality);
-    if (webp && webp.startsWith('data:image/webp') && webp.length > 200) {
-      return webp;
-    }
-  } catch {
-    // Fallback auf JPEG
-  }
-  return canvas.toDataURL('image/jpeg', quality);
-}
-
-export function draw(source, w, h, max = 1280, quality = 0.85) {
-  const safeW = Number(w) > 0 ? Number(w) : 1280;
-  const safeH = Number(h) > 0 ? Number(h) : 960;
-  const scale = Math.min(1, max / Math.max(safeW, safeH, 1));
-  const targetW = Math.max(1, Math.round(safeW * scale));
-  const targetH = Math.max(1, Math.round(safeH * scale));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('2D-Canvas-Kontext nicht verfügbar.');
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, targetW, targetH);
-  ctx.drawImage(source, 0, 0, targetW, targetH);
-
-  const encoded = encodeCanvas(canvas, quality);
-  canvas.width = 1;
-  canvas.height = 1;
-  return encoded;
-}
-
-function createFallbackThumb(file, max = 800, quality = 0.85) {
-  const canvas = document.createElement('canvas');
-  canvas.width = max;
-  canvas.height = Math.round(max * 0.75);
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  const ext = (file && file.name && file.name.includes('.'))
-    ? file.name.split('.').pop().toUpperCase().slice(0, 6)
-    : 'BILD';
-
-  ctx.fillStyle = '#38bdf8';
-  ctx.font = 'bold 48px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(ext, canvas.width / 2, canvas.height / 2 - 20);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '20px sans-serif';
-  const shortName = (file && file.name) ? file.name.slice(0, 32) : 'Vorschau';
-  ctx.fillText(shortName, canvas.width / 2, canvas.height / 2 + 30);
-
-  return {
-    thumb: encodeCanvas(canvas, quality),
-    width: canvas.width,
-    height: canvas.height,
-    fallback: true,
-  };
-}
-
-export async function imageThumb(file, max = 1280, quality = 0.85) {
-  // Stufe 1: createImageBitmap (stabilste Methode auf Android Chrome)
-  if (typeof createImageBitmap === 'function') {
-    try {
-      let bitmap;
-      try {
-        bitmap = await createImageBitmap(file, {
-          resizeWidth: max,
-          resizeQuality: 'high',
+    const addFiles = (fileList) => {
+        if (!fileList || !fileList.length) return;
+        const incoming = Array.from(fileList).filter(
+            f => f.type.startsWith('image/') || f.type.startsWith('video/') || /\.(jpe?g|png|webp|gif|heic|heif|avif|mp4|mov|webm|m4v)$/i.test(f.name)
+        );
+        if (!incoming.length) {
+            toast.error('Bitte wähle Bild- oder Videodateien aus.');
+            return;
+        }
+        setFiles(prev => {
+            const existingKeys = new Set(prev.map(x => `${x.name}-${x.size}`));
+            const unique = incoming.filter(f => !existingKeys.has(`${f.name}-${f.size}`));
+            return [...prev, ...unique];
         });
-      } catch {
-        bitmap = await createImageBitmap(file);
-      }
-      try {
-        const w = bitmap.width || 1280;
-        const h = bitmap.height || 960;
-        const thumb = draw(bitmap, w, h, max, quality);
-        if (thumb && thumb.startsWith('data:image/')) {
-          return { thumb, width: w, height: h, fallback: false };
+    };
+
+    const removeFile = (idx) => {
+        setFiles(prev => prev.filter((_, i) => i !== idx));
+    };
+
+    const resetForm = () => {
+        setFiles([]);
+        setEventTitle('');
+        setLocationName('');
+        setTagsInput('');
+        setProgress(0);
+        setStatusText('');
+    };
+
+    const handleClose = (nextOpen) => {
+        if (busy) return;
+        if (!nextOpen) resetForm();
+        onOpenChange?.(nextOpen);
+    };
+
+    const handleUpload = async () => {
+        if (!files.length || busy) return;
+        setBusy(true);
+        setProgress(5);
+
+        const defaultUploader = (photographer || me?.name || me?.email?.split('@')[0] || 'Team').trim();
+        const manualTags = tagsInput
+            .split(',')
+            .map(t => t.trim())
+            .filter(Boolean);
+
+        const created = [];
+
+        try {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+                setStatusText(`Verarbeite ${i + 1} von ${files.length}: ${file.name} …`);
+
+                let mediaInfo = { thumb: '', width: 1280, height: 960, duration: 0 };
+                try {
+                    if (isVideo) {
+                        mediaInfo = await videoPoster(file, 1280, 0.85);
+                    } else {
+                        mediaInfo = await imageThumb(file, 1280, 0.85);
+                    }
+                } catch (thumbErr) {
+                    console.warn('[UploadDialog] Vorschau-Fallback für', file.name, thumbErr);
+                    if (!isVideo) {
+                        try {
+                            const raw = await readFileAsDataUrl(file);
+                            mediaInfo = { thumb: raw, width: 1280, height: 960, duration: 0 };
+                        } catch {}
+                    }
+                }
+
+                let exifData = {};
+                if (!isVideo) {
+                    try {
+                        exifData = (await readExif(file)) || {};
+                    } catch {
+                        exifData = {};
+                    }
+                }
+
+                let aiResult = { tags: [], caption: '', text: '' };
+                if (runAi && !isVideo && mediaInfo.thumb && mediaInfo.thumb.startsWith('data:image/')) {
+                    try {
+                        setStatusText(`KI-Analyse (${i + 1}/${files.length}): ${file.name} …`);
+                        const r = await analyzeImage(mediaInfo.thumb);
+                        if (r && typeof r === 'object') {
+                            aiResult = {
+                                tags: Array.isArray(r.tags) ? r.tags : [],
+                                caption: r.caption || '',
+                                text: r.text || '',
+                            };
+                        }
+                    } catch (aiErr) {
+                        console.warn('[UploadDialog] KI-Analyse übersprungen:', aiErr?.message);
+                    }
+                }
+
+                const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
+                const nowIso = new Date().toISOString();
+                const takenAt = exifData.takenAt || exifData.date || (file.lastModified ? new Date(file.lastModified).toISOString() : nowIso);
+
+                const entry = {
+                    id: `ph-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+                    kind: isVideo ? 'video' : 'photo',
+                    title: cleanTitle,
+                    filename: file.name,
+                    mime: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+                    bytes: file.size || 0,
+                    width: mediaInfo.width || exifData.width || 1280,
+                    height: mediaInfo.height || exifData.height || 960,
+                    duration: isVideo ? (mediaInfo.duration || 0) : undefined,
+                    thumb: mediaInfo.thumb || '',
+                    file,
+                    takenAt,
+                    uploadedAt: nowIso,
+                    photographer: defaultUploader,
+                    uploadedBy: me?.email || defaultUploader,
+                    event: eventTitle.trim() || '',
+                    location: locationName.trim() || exifData.location || '',
+                    camera: exifData.camera || '',
+                    lens: exifData.lens || '',
+                    iso: exifData.iso || '',
+                    aperture: exifData.aperture || '',
+                    shutter: exifData.shutter || '',
+                    focalLength: exifData.focalLength || '',
+                    tags: manualTags,
+                    aiTags: aiResult.tags,
+                    aiCaption: aiResult.caption,
+                    aiText: aiResult.text,
+                    aiAnalyzedAt: aiResult.caption || aiResult.tags.length ? nowIso : undefined,
+                    favorite: false,
+                    shared: true,
+                };
+
+                created.push(entry);
+                setProgress(Math.round(((i + 1) / files.length) * 90));
+            }
+
+            setStatusText('Speichere in der Mediathek …');
+            await onUploaded?.(created);
+            setProgress(100);
+            toast.success(
+                created.length === 1
+                    ? '1 Datei erfolgreich hochgeladen'
+                    : `${created.length} Dateien erfolgreich hochgeladen`
+            );
+            resetForm();
+            onOpenChange?.(false);
+        } catch (err) {
+            console.error('[UploadDialog] Upload-Fehler:', err);
+            toast.error('Upload fehlgeschlagen', {
+                description: err?.message || 'Bitte versuche es erneut.',
+            });
+        } finally {
+            setBusy(false);
+            setStatusText('');
         }
-      } finally {
-        if (bitmap && typeof bitmap.close === 'function') bitmap.close();
-      }
-    } catch {
-      // Weiter zu Stufe 2
-    }
-  }
+    };
 
-  // Stufe 2: FileReader DataURL -> Image -> Canvas (vermeidet kaputte blob:-URLs auf Android)
-  try {
-    const rawDataUrl = await readFileAsDataUrl(file);
-    if (rawDataUrl && rawDataUrl.startsWith('data:image/')) {
-      try {
-        const img = await loadImageFromUrl(rawDataUrl);
-        const w = img.naturalWidth || img.width || 1280;
-        const h = img.naturalHeight || img.height || 960;
-        const thumb = draw(img, w, h, max, quality);
-        if (thumb && thumb.startsWith('data:image/')) {
-          return { thumb, width: w, height: h, fallback: false };
-        }
-      } catch {
-        // Wenn Canvas-Resizing fehlschlägt, nutze die echte Bild-DataURL direkt (kein "JPG"-Platzhalter!)
-        return { thumb: rawDataUrl, width: 1280, height: 960, fallback: false };
-      }
-    }
-  } catch {
-    // Weiter zu Stufe 3
-  }
+    const totalSize = files.reduce((acc, f) => acc + (f.size || 0), 0);
 
-  // Stufe 3: Object-URL Versuch
-  try {
-    const objectUrl = URL.createObjectURL(file);
-    try {
-      const img = await loadImageFromUrl(objectUrl);
-      const w = img.naturalWidth || img.width || 1280;
-      const h = img.naturalHeight || img.height || 960;
-      const thumb = draw(img, w, h, max, quality);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      return { thumb, width: w, height: h, fallback: false };
-    } catch (err) {
-      URL.revokeObjectURL(objectUrl);
-      throw err;
-    }
-  } catch {
-    // Letzter Notanker
-  }
+    return (
+        <Dialog open={open} onOpenChange={handleClose}>
+            <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+                        <Upload className="w-5 h-5 text-primary" />
+                        Fotos & Videos hochladen
+                    </DialogTitle>
+                </DialogHeader>
 
-  return createFallbackThumb(file, 800, quality);
-}
+                <div className="space-y-4 py-2">
+                    {/* Drag & Drop Zone + Mobile File Picker */}
+                    <div
+                        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                        onDragLeave={() => setDragOver(false)}
+                        onDrop={e => {
+                            e.preventDefault();
+                            setDragOver(false);
+                            addFiles(e.dataTransfer?.files);
+                        }}
+                        onClick={() => !busy && inputRef.current?.click()}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={e => {
+                            if ((e.key === 'Enter' || e.key === ' ') && !busy) {
+                                e.preventDefault();
+                                inputRef.current?.click();
+                            }
+                        }}
+                        className={`cursor-pointer rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
+                            dragOver
+                                ? 'border-primary bg-primary/10'
+                                : 'border-border hover:border-primary/60 bg-muted/40'
+                        }`}
+                    >
+                        <input
+                            ref={inputRef}
+                            type="file"
+                            multiple
+                            accept="image/*,video/*"
+                            className="hidden"
+                            onChange={e => {
+                                addFiles(e.target.files);
+                                e.target.value = '';
+                            }}
+                        />
+                        <Upload className="w-8 h-8 mx-auto mb-2 text-primary" />
+                        <p className="text-sm font-semibold text-foreground">
+                            Tippen zum Auswählen oder Dateien hierher ziehen
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-1">
+                            JPG, PNG, WebP, HEIC sowie MP4 & MOV (automatische 1280px HD-Vorschau)
+                        </p>
+                    </div>
 
-export async function probeVideo(file) {
-  const url = URL.createObjectURL(file);
-  const v = document.createElement('video');
-  v.preload = 'metadata';
-  v.muted = true;
-  v.src = url;
-  try {
-    await once(v, 'loadedmetadata');
-    return { duration: Number.isFinite(v.duration) ? v.duration : 0, width: v.videoWidth, height: v.videoHeight };
-  } catch {
-    return { duration: 0, width: 1280, height: 720 };
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
+                    {/* Ausgewählte Dateien */}
+                    {files.length > 0 && (
+                        <div className="rounded-md border border-border bg-card p-3 space-y-2">
+                            <div className="flex items-center justify-between text-xs text-muted-foreground">
+                                <span className="font-semibold text-foreground">
+                                    {files.length} {files.length === 1 ? 'Datei' : 'Dateien'} ausgewählt
+                                </span>
+                                <span>{formatBytes(totalSize)}</span>
+                            </div>
+                            <ul className="max-h-36 overflow-y-auto divide-y divide-border text-xs">
+                                {files.map((f, idx) => {
+                                    const isVid = f.type.startsWith('video/');
+                                    return (
+                                        <li key={`${f.name}-${idx}`} className="py-1.5 flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 min-w-0">
+                                                {isVid ? (
+                                                    <Film className="w-4 h-4 text-primary shrink-0" />
+                                                ) : (
+                                                    <ImageIcon className="w-4 h-4 text-primary shrink-0" />
+                                                )}
+                                                <span className="truncate text-foreground">{f.name}</span>
+                                            </div>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <span className="text-muted-foreground">{formatBytes(f.size)}</span>
+                                                {!busy && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeFile(idx)}
+                                                        className="p-1 text-muted-foreground hover:text-destructive rounded"
+                                                        aria-label={`${f.name} entfernen`}
+                                                    >
+                                                        <X className="w-3.5 h-3.5" />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </div>
+                    )}
 
-export async function videoPoster(file, max = 1280, quality = 0.85) {
-  const url = URL.createObjectURL(file);
-  const v = document.createElement('video');
-  v.muted = true;
-  v.playsInline = true;
-  v.preload = 'auto';
-  v.src = url;
-  try {
-    await once(v, 'loadeddata');
-    const duration = Number.isFinite(v.duration) ? v.duration : 0;
-    v.currentTime = Math.min(1, duration / 2 || 0.1);
-    await once(v, 'seeked');
-    return { thumb: draw(v, v.videoWidth, v.videoHeight, max, quality), width: v.videoWidth, height: v.videoHeight, duration };
-  } catch (err) {
-    console.warn('[Fotissimo] Video-Poster fehlgeschlagen, nutze Platzhalter:', file && file.name, err);
-    return { ...createFallbackThumb(file, 800, quality), duration: 0 };
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+                    {/* Optionale Metadaten für alle Dateien dieses Uploads */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                            <Label className="text-xs">Fotograf:in / Vorname</Label>
+                            <Input
+                                value={photographer}
+                                onChange={e => setPhotographer(e.target.value)}
+                                placeholder={me?.name || 'z. B. Boris'}
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label className="text-xs">Event / Anlass</Label>
+                            <Input
+                                value={eventTitle}
+                                onChange={e => setEventTitle(e.target.value)}
+                                placeholder="z. B. KI-Barcamp"
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label className="text-xs">Ort</Label>
+                            <Input
+                                value={locationName}
+                                onChange={e => setLocationName(e.target.value)}
+                                placeholder="z. B. Dortmund"
+                                disabled={busy}
+                            />
+                        </div>
+                        <div className="space-y-1">
+                            <Label className="text-xs">Schlagwörter (Komma-getrennt)</Label>
+                            <Input
+                                value={tagsInput}
+                                onChange={e => setTagsInput(e.target.value)}
+                                placeholder="Team, Bühne, Workshop"
+                                disabled={busy}
+                            />
+                        </div>
+                    </div>
+
+                    {/* KI-Analyse Schalter */}
+                    <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                            <Sparkles className="w-4 h-4 text-primary shrink-0" />
+                            <div>
+                                <p className="text-xs font-semibold text-foreground">Automatische KI-Verschlagwortung</p>
+                                <p className="text-[11px] text-muted-foreground">Erkennt Motive & Text im Bild (ohne Personennamen)</p>
+                            </div>
+                        </div>
+                        <Switch checked={runAi} onCheckedChange={setRunAi} disabled={busy} />
+                    </div>
+
+                    {/* Fortschrittsanzeige während des Uploads */}
+                    {busy && (
+                        <div className="space-y-1.5">
+                            <Progress value={progress} aria-label="Upload-Fortschritt" />
+                            <p className="text-xs text-muted-foreground text-center">{statusText}</p>
+                        </div>
+                    )}
+
+                    {/* Aktions-Buttons */}
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                        <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={busy}>
+                            Abbrechen
+                        </Button>
+                        <Button type="button" onClick={handleUpload} disabled={!files.length || busy}>
+                            <Upload className="w-4 h-4 mr-2" />
+                            {busy ? 'Wird hochgeladen …' : `${files.length || ''} Hochladen`.trim()}
+                        </Button>
+                    </div>
+                </div>
+            </DialogContent>
+        </Dialog>
+    );
 }
