@@ -1,16 +1,19 @@
 import React, { useState, useRef } from 'react';
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle,
-    Button, Input, Progress, Switch, Label,
+    Button, Input, Progress, Switch, Label, Badge,
 } from '@shadcn/ui';
-import { Upload, X, Image as ImageIcon, Film, Sparkles, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+    Upload, X, Image as ImageIcon, Film, Sparkles,
+    Camera, MapPin, Calendar, Tag, FileText,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { imageThumb, videoPoster, readFileAsDataUrl } from '@/lib/thumbs.js';
 import { readExif, formatBytes } from '@/lib/exif.js';
-import { analyzeImage } from '@/lib/analyze.js';
+import { analyzeImage, resolveGeoLocation } from '@/lib/analyze.js';
 
 export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
-    const [files, setFiles] = useState([]);
+    const [items, setItems] = useState([]); // Array von { file, preview, exif, geoLocation, analyzing }
     const [photographer, setPhotographer] = useState('');
     const [eventTitle, setEventTitle] = useState('');
     const [locationName, setLocationName] = useState('');
@@ -22,7 +25,8 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
     const [dragOver, setDragOver] = useState(false);
     const inputRef = useRef(null);
 
-    const addFiles = (fileList) => {
+    // Beim Hinzufügen sofort EXIF, Kamera, Datum, Vorschau & GPS-Ort auslesen (DAM Pre-Check)
+    const addFiles = async (fileList) => {
         if (!fileList || !fileList.length) return;
         const incoming = Array.from(fileList).filter(
             f => f.type.startsWith('image/') || f.type.startsWith('video/') || /\.(jpe?g|png|webp|gif|heic|heif|avif|mp4|mov|webm|m4v)$/i.test(f.name)
@@ -31,19 +35,84 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
             toast.error('Bitte wähle Bild- oder Videodateien aus.');
             return;
         }
-        setFiles(prev => {
-            const existingKeys = new Set(prev.map(x => `${x.name}-${x.size}`));
-            const unique = incoming.filter(f => !existingKeys.has(`${f.name}-${f.size}`));
-            return [...prev, ...unique];
+
+        const newItems = incoming.map(file => ({
+            id: `${file.name}-${file.size}-${file.lastModified || Date.now()}`,
+            file,
+            isVideo: file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name),
+            preview: '',
+            width: 1280,
+            height: 960,
+            duration: 0,
+            exif: {},
+            geoLocation: '',
+            ready: false,
+        }));
+
+        setItems(prev => {
+            const existingIds = new Set(prev.map(x => x.id));
+            return [...prev, ...newItems.filter(x => !existingIds.has(x.id))];
         });
+
+        // Asynchron für jede neue Datei Vorschau + EXIF + GPS-Ort ermitteln
+        for (const item of newItems) {
+            try {
+                let mediaInfo = { thumb: '', width: 1280, height: 960, duration: 0 };
+                if (item.isVideo) {
+                    mediaInfo = await videoPoster(item.file, 1280, 0.85);
+                } else {
+                    mediaInfo = await imageThumb(item.file, 1280, 0.85);
+                }
+
+                let exifData = {};
+                let geoPlace = '';
+                if (!item.isVideo) {
+                    try {
+                        exifData = (await readExif(item.file)) || {};
+                    } catch {
+                        exifData = {};
+                    }
+                    const lat = exifData.lat ?? exifData.latitude;
+                    const lng = exifData.lng ?? exifData.longitude ?? exifData.lon;
+                    if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+                        geoPlace = await resolveGeoLocation(Number(lat), Number(lng));
+                    }
+                }
+
+                setItems(prev =>
+                    prev.map(x =>
+                        x.id === item.id
+                            ? {
+                                  ...x,
+                                  preview: mediaInfo.thumb || '',
+                                  width: mediaInfo.width || exifData.width || 1280,
+                                  height: mediaInfo.height || exifData.height || 960,
+                                  duration: mediaInfo.duration || 0,
+                                  exif: exifData,
+                                  geoLocation: geoPlace,
+                                  ready: true,
+                              }
+                            : x
+                    )
+                );
+
+                // Wenn das Ortsfeld oben noch leer ist und GPS-Ort gefunden wurde, automatisch vorschlagen
+                if (geoPlace) {
+                    setLocationName(prevLoc => prevLoc || geoPlace);
+                }
+            } catch (err) {
+                console.warn('[UploadDialog] Voranalyse-Hinweis:', item.file.name, err);
+                setItems(prev => prev.map(x => (x.id === item.id ? { ...x, ready: true } : x)));
+            }
+        }
     };
 
-    const removeFile = (idx) => {
-        setFiles(prev => prev.filter((_, i) => i !== idx));
+    const removeFile = (id) => {
+        setItems(prev => prev.filter(x => x.id !== id));
     };
 
     const resetForm = () => {
-        setFiles([]);
+        setItems([]);
         setEventTitle('');
         setLocationName('');
         setTagsInput('');
@@ -58,7 +127,7 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
     };
 
     const handleUpload = async () => {
-        if (!files.length || busy) return;
+        if (!items.length || busy) return;
         setBusy(true);
         setProgress(5);
 
@@ -71,58 +140,103 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
         const created = [];
 
         try {
-            for (let i = 0; i < files.length; i++) {
-                const file = files[i];
-                const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
-                setStatusText(`Verarbeite ${i + 1} von ${files.length}: ${file.name} …`);
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                const { file, isVideo } = item;
+                setStatusText(`Verarbeite ${i + 1} von ${items.length}: ${file.name} …`);
 
-                let mediaInfo = { thumb: '', width: 1280, height: 960, duration: 0 };
-                try {
-                    if (isVideo) {
-                        mediaInfo = await videoPoster(file, 1280, 0.85);
-                    } else {
-                        mediaInfo = await imageThumb(file, 1280, 0.85);
-                    }
-                } catch (thumbErr) {
-                    console.warn('[UploadDialog] Vorschau-Fallback für', file.name, thumbErr);
-                    if (!isVideo) {
-                        try {
-                            const raw = await readFileAsDataUrl(file);
-                            mediaInfo = { thumb: raw, width: 1280, height: 960, duration: 0 };
-                        } catch {}
-                    }
-                }
+                // 1. Bildvorschau (1280px HD WebP/JPEG) sicherstellen
+                let thumbDataUrl = item.preview;
+                let width = item.width || 1280;
+                let height = item.height || 960;
+                let duration = item.duration || 0;
 
-                let exifData = {};
-                if (!isVideo) {
+                if (!thumbDataUrl || !thumbDataUrl.startsWith('data:')) {
                     try {
-                        exifData = (await readExif(file)) || {};
+                        const info = isVideo
+                            ? await videoPoster(file, 1280, 0.85)
+                            : await imageThumb(file, 1280, 0.85);
+                        thumbDataUrl = info.thumb || '';
+                        width = info.width || width;
+                        height = info.height || height;
+                        duration = info.duration || duration;
                     } catch {
-                        exifData = {};
+                        if (!isVideo) {
+                            thumbDataUrl = await readFileAsDataUrl(file);
+                        }
                     }
                 }
 
-                let aiResult = { tags: [], caption: '', text: '' };
-                if (runAi && !isVideo && mediaInfo.thumb && mediaInfo.thumb.startsWith('data:image/')) {
+                // 2. EXIF & GPS-Daten vollständig aufbereiten
+                let rawExif = item.exif && Object.keys(item.exif).length ? item.exif : {};
+                if (!isVideo && !Object.keys(rawExif).length) {
                     try {
-                        setStatusText(`KI-Analyse (${i + 1}/${files.length}): ${file.name} …`);
-                        const r = await analyzeImage(mediaInfo.thumb);
+                        rawExif = (await readExif(file)) || {};
+                    } catch {
+                        rawExif = {};
+                    }
+                }
+
+                const lat = rawExif.lat ?? rawExif.latitude ?? null;
+                const lng = rawExif.lng ?? rawExif.longitude ?? rawExif.lon ?? null;
+                let resolvedLocation = locationName.trim() || item.geoLocation || rawExif.location || '';
+                if (!resolvedLocation && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+                    resolvedLocation = await resolveGeoLocation(Number(lat), Number(lng));
+                }
+
+                const cleanExif = {
+                    camera: rawExif.camera || [rawExif.Make, rawExif.Model].filter(Boolean).join(' ') || '',
+                    lens: rawExif.lens || rawExif.LensModel || '',
+                    focalLength: rawExif.focalLength || (rawExif.FocalLength ? `${Math.round(Number(rawExif.FocalLength))}mm` : ''),
+                    aperture: rawExif.aperture || (rawExif.FNumber ? `f/${rawExif.FNumber}` : ''),
+                    shutter: rawExif.shutter || rawExif.ExposureTime || '',
+                    iso: rawExif.iso || rawExif.ISO || '',
+                    lat: Number.isFinite(Number(lat)) ? Number(lat) : undefined,
+                    lng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
+                    takenAt: rawExif.takenAt || rawExif.date || undefined,
+                };
+
+                // 3. KI- & DAM-Bildanalyse (Kategorie, Beschreibungsvorschlag, Schlagwörter, OCR-Text)
+                let damResult = { category: 'Event & Konferenz', tags: [], caption: '', text: '' };
+                if (runAi && !isVideo && thumbDataUrl) {
+                    try {
+                        setStatusText(`DAM-Bildanalyse & Verschlagwortung (${i + 1}/${items.length}): ${file.name} …`);
+                        const r = await analyzeImage(thumbDataUrl, {
+                            filename: file.name,
+                            exif: cleanExif,
+                            location: resolvedLocation,
+                            event: eventTitle.trim(),
+                        });
                         if (r && typeof r === 'object') {
-                            aiResult = {
+                            damResult = {
+                                category: r.category || 'Event & Konferenz',
                                 tags: Array.isArray(r.tags) ? r.tags : [],
                                 caption: r.caption || '',
                                 text: r.text || '',
                             };
                         }
                     } catch (aiErr) {
-                        console.warn('[UploadDialog] KI-Analyse übersprungen:', aiErr?.message);
+                        console.warn('[UploadDialog] KI-Analyse Hinweis:', aiErr?.message);
                     }
                 }
 
                 const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
                 const nowIso = new Date().toISOString();
-                const takenAt = exifData.takenAt || exifData.date || (file.lastModified ? new Date(file.lastModified).toISOString() : nowIso);
+                const takenAt =
+                    cleanExif.takenAt ||
+                    (file.lastModified ? new Date(file.lastModified).toISOString() : nowIso);
 
+                // Manuelle Tags + Kategorie sinnvoll zusammenführen
+                const combinedManualTags = Array.from(
+                    new Set([
+                        ...(damResult.category ? [damResult.category] : []),
+                        ...manualTags,
+                    ])
+                );
+
+                // 4. Vollständiges DAM-Objekt exakt passend zu App.jsx & DetailModal.jsx
+                // WICHTIG: Kein rohes `file`-Objekt anhängen, damit Desktop & Smartphone
+                // zu 100 % identisch das Server-Bild (`thumb`) als Single Source of Truth nutzen!
                 const entry = {
                     id: `ph-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
                     kind: isVideo ? 'video' : 'photo',
@@ -130,43 +244,50 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                     filename: file.name,
                     mime: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
                     bytes: file.size || 0,
-                    width: mediaInfo.width || exifData.width || 1280,
-                    height: mediaInfo.height || exifData.height || 960,
-                    duration: isVideo ? (mediaInfo.duration || 0) : undefined,
-                    thumb: mediaInfo.thumb || '',
-                    file,
+                    width: Number(width) || 1280,
+                    height: Number(height) || 960,
+                    ratio: (Number(width) || 1280) / Math.max(Number(height) || 960, 1),
+                    duration: isVideo ? (Number(duration) || 0) : undefined,
+                    thumb: thumbDataUrl,
+                    dataUrl: thumbDataUrl,
                     takenAt,
                     uploadedAt: nowIso,
                     photographer: defaultUploader,
                     uploadedBy: me?.email || defaultUploader,
                     event: eventTitle.trim() || '',
-                    location: locationName.trim() || exifData.location || '',
-                    camera: exifData.camera || '',
-                    lens: exifData.lens || '',
-                    iso: exifData.iso || '',
-                    aperture: exifData.aperture || '',
-                    shutter: exifData.shutter || '',
-                    focalLength: exifData.focalLength || '',
-                    tags: manualTags,
-                    aiTags: aiResult.tags,
-                    aiCaption: aiResult.caption,
-                    aiText: aiResult.text,
-                    aiAnalyzedAt: aiResult.caption || aiResult.tags.length ? nowIso : undefined,
+                    location: resolvedLocation,
+                    category: damResult.category || 'Event & Konferenz',
+                    caption: damResult.caption || '',
+                    aiCaption: damResult.caption || '',
+                    ocrText: damResult.text || '',
+                    aiText: damResult.text || '',
+                    tags: combinedManualTags,
+                    aiTags: damResult.tags,
+                    aiAnalyzedAt: nowIso,
+                    exif: cleanExif,
+                    camera: cleanExif.camera,
+                    lens: cleanExif.lens,
+                    iso: cleanExif.iso,
+                    aperture: cleanExif.aperture,
+                    shutter: cleanExif.shutter,
+                    focalLength: cleanExif.focalLength,
+                    lat: cleanExif.lat,
+                    lng: cleanExif.lng,
                     favorite: false,
                     shared: true,
                 };
 
                 created.push(entry);
-                setProgress(Math.round(((i + 1) / files.length) * 90));
+                setProgress(Math.round(((i + 1) / items.length) * 90));
             }
 
-            setStatusText('Speichere in der Mediathek …');
+            setStatusText('Synchronisiere mit Server-Datenbank …');
             await onUploaded?.(created);
             setProgress(100);
             toast.success(
                 created.length === 1
-                    ? '1 Datei erfolgreich hochgeladen'
-                    : `${created.length} Dateien erfolgreich hochgeladen`
+                    ? '1 Medium inkl. DAM-Metadaten gespeichert'
+                    : `${created.length} Medien inkl. DAM-Metadaten gespeichert`
             );
             resetForm();
             onOpenChange?.(false);
@@ -181,15 +302,15 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
         }
     };
 
-    const totalSize = files.reduce((acc, f) => acc + (f.size || 0), 0);
+    const totalSize = items.reduce((acc, x) => acc + (x.file?.size || 0), 0);
 
     return (
         <Dialog open={open} onOpenChange={handleClose}>
-            <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+            <DialogContent className="max-w-xl max-h-[92vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2 text-lg font-bold">
                         <Upload className="w-5 h-5 text-primary" />
-                        Fotos & Videos hochladen
+                        Fotos & Videos hochladen (DAM-Import)
                     </DialogTitle>
                 </DialogHeader>
 
@@ -212,7 +333,7 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                                 inputRef.current?.click();
                             }
                         }}
-                        className={`cursor-pointer rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
+                        className={`cursor-pointer rounded-lg border-2 border-dashed p-5 text-center transition-colors ${
                             dragOver
                                 ? 'border-primary bg-primary/10'
                                 : 'border-border hover:border-primary/60 bg-muted/40'
@@ -229,50 +350,100 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                                 e.target.value = '';
                             }}
                         />
-                        <Upload className="w-8 h-8 mx-auto mb-2 text-primary" />
+                        <Upload className="w-7 h-7 mx-auto mb-1.5 text-primary" />
                         <p className="text-sm font-semibold text-foreground">
                             Tippen zum Auswählen oder Dateien hierher ziehen
                         </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                            JPG, PNG, WebP, HEIC sowie MP4 & MOV (automatische 1280px HD-Vorschau)
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                            Automatisches Auslesen von EXIF-Kameradaten, Objektiv, Aufnahmedatum, GPS-Ort & KI-Kategorisierung
                         </p>
                     </div>
 
-                    {/* Ausgewählte Dateien */}
-                    {files.length > 0 && (
+                    {/* Ausgewählte Dateien mit Live-Vorschau & erkannten EXIF/GEO-Daten */}
+                    {items.length > 0 && (
                         <div className="rounded-md border border-border bg-card p-3 space-y-2">
                             <div className="flex items-center justify-between text-xs text-muted-foreground">
                                 <span className="font-semibold text-foreground">
-                                    {files.length} {files.length === 1 ? 'Datei' : 'Dateien'} ausgewählt
+                                    {items.length} {items.length === 1 ? 'Medium' : 'Medien'} bereit zum Import
                                 </span>
                                 <span>{formatBytes(totalSize)}</span>
                             </div>
-                            <ul className="max-h-36 overflow-y-auto divide-y divide-border text-xs">
-                                {files.map((f, idx) => {
-                                    const isVid = f.type.startsWith('video/');
+                            <ul className="max-h-52 overflow-y-auto divide-y divide-border text-xs">
+                                {items.map((item) => {
+                                    const ex = item.exif || {};
+                                    const cam = ex.camera || [ex.Make, ex.Model].filter(Boolean).join(' ');
+                                    const lens = ex.lens || ex.LensModel || '';
+                                    const specs = [
+                                        ex.focalLength,
+                                        ex.aperture,
+                                        ex.shutter,
+                                        ex.iso ? `ISO ${ex.iso}` : '',
+                                    ].filter(Boolean).join(' · ');
+                                    const dateStr = ex.takenAt || ex.date
+                                        ? new Date(ex.takenAt || ex.date).toLocaleDateString('de-DE', {
+                                              day: '2-digit', month: '2-digit', year: 'numeric',
+                                          })
+                                        : '';
+
                                     return (
-                                        <li key={`${f.name}-${idx}`} className="py-1.5 flex items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2 min-w-0">
-                                                {isVid ? (
-                                                    <Film className="w-4 h-4 text-primary shrink-0" />
+                                        <li key={item.id} className="py-2 flex items-start justify-between gap-3">
+                                            <div className="flex items-start gap-2.5 min-w-0">
+                                                {item.preview ? (
+                                                    <img
+                                                        src={item.preview}
+                                                        alt={item.file.name}
+                                                        className="w-12 h-12 rounded object-cover border border-border shrink-0 bg-muted"
+                                                    />
                                                 ) : (
-                                                    <ImageIcon className="w-4 h-4 text-primary shrink-0" />
+                                                    <div className="w-12 h-12 rounded border border-border bg-muted flex items-center justify-center shrink-0">
+                                                        {item.isVideo ? (
+                                                            <Film className="w-5 h-5 text-primary" />
+                                                        ) : (
+                                                            <ImageIcon className="w-5 h-5 text-primary" />
+                                                        )}
+                                                    </div>
                                                 )}
-                                                <span className="truncate text-foreground">{f.name}</span>
+                                                <div className="min-w-0 space-y-0.5">
+                                                    <div className="font-medium text-foreground truncate">
+                                                        {item.file.name}
+                                                    </div>
+                                                    <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                        <span>{formatBytes(item.file.size)}</span>
+                                                        {item.width && item.height && (
+                                                            <span>{item.width}×{item.height} px</span>
+                                                        )}
+                                                        {dateStr && (
+                                                            <span className="inline-flex items-center gap-0.5">
+                                                                <Calendar className="w-3 h-3" /> {dateStr}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {(cam || specs) && (
+                                                        <div className="text-[11px] text-primary/90 flex flex-wrap items-center gap-1">
+                                                            <Camera className="w-3 h-3 shrink-0" />
+                                                            <span className="truncate">
+                                                                {[cam, lens, specs].filter(Boolean).join(' · ')}
+                                                            </span>
+                                                        </div>
+                                                    )}
+                                                    {item.geoLocation && (
+                                                        <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                                                            <MapPin className="w-3 h-3 shrink-0" />
+                                                            <span className="truncate">GPS: {item.geoLocation}</span>
+                                                        </div>
+                                                    )}
+                                                </div>
                                             </div>
-                                            <div className="flex items-center gap-2 shrink-0">
-                                                <span className="text-muted-foreground">{formatBytes(f.size)}</span>
-                                                {!busy && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => removeFile(idx)}
-                                                        className="p-1 text-muted-foreground hover:text-destructive rounded"
-                                                        aria-label={`${f.name} entfernen`}
-                                                    >
-                                                        <X className="w-3.5 h-3.5" />
-                                                    </button>
-                                                )}
-                                            </div>
+                                            {!busy && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeFile(item.id)}
+                                                    className="p-1 text-muted-foreground hover:text-destructive rounded shrink-0"
+                                                    aria-label={`${item.file.name} entfernen`}
+                                                >
+                                                    <X className="w-4 h-4" />
+                                                </button>
+                                            )}
                                         </li>
                                     );
                                 })}
@@ -280,14 +451,14 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                         </div>
                     )}
 
-                    {/* Optionale Metadaten für alle Dateien dieses Uploads */}
+                    {/* Metadaten-Felder (werden durch GPS/EXIF vorbefüllt, können ergänzt werden) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
-                            <Label className="text-xs">Fotograf:in / Vorname</Label>
+                            <Label className="text-xs">Fotograf:in / Urheber</Label>
                             <Input
                                 value={photographer}
                                 onChange={e => setPhotographer(e.target.value)}
-                                placeholder={me?.name || 'z. B. Boris'}
+                                placeholder={me?.name || 'z. B. Boris Thienert'}
                                 disabled={busy}
                             />
                         </div>
@@ -296,12 +467,12 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                             <Input
                                 value={eventTitle}
                                 onChange={e => setEventTitle(e.target.value)}
-                                placeholder="z. B. KI-Barcamp"
+                                placeholder="z. B. KI-Barcamp / DIWODO"
                                 disabled={busy}
                             />
                         </div>
                         <div className="space-y-1">
-                            <Label className="text-xs">Ort</Label>
+                            <Label className="text-xs">Ort (automatisch aus GPS, falls vorhanden)</Label>
                             <Input
                                 value={locationName}
                                 onChange={e => setLocationName(e.target.value)}
@@ -310,23 +481,27 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                             />
                         </div>
                         <div className="space-y-1">
-                            <Label className="text-xs">Schlagwörter (Komma-getrennt)</Label>
+                            <Label className="text-xs">Zusätzliche Schlagwörter (Komma-getrennt)</Label>
                             <Input
                                 value={tagsInput}
                                 onChange={e => setTagsInput(e.target.value)}
-                                placeholder="Team, Bühne, Workshop"
+                                placeholder="Community, Bühne, Keynote"
                                 disabled={busy}
                             />
                         </div>
                     </div>
 
-                    {/* KI-Analyse Schalter */}
+                    {/* DAM KI-Analyse Schalter */}
                     <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2.5">
                         <div className="flex items-center gap-2.5">
                             <Sparkles className="w-4 h-4 text-primary shrink-0" />
                             <div>
-                                <p className="text-xs font-semibold text-foreground">Automatische KI-Verschlagwortung</p>
-                                <p className="text-[11px] text-muted-foreground">Erkennt Motive & Text im Bild (ohne Personennamen)</p>
+                                <p className="text-xs font-semibold text-foreground">
+                                    Vollständige DAM-Analyse (Kategorie, Beschreibungsvorschlag & Schlagwörter)
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                    Kombiniert Bildanalyse, Lichtstimmung, EXIF-Kameradaten, Aufnahmedatum & GPS-Ort
+                                </p>
                             </div>
                         </div>
                         <Switch checked={runAi} onCheckedChange={setRunAi} disabled={busy} />
@@ -345,9 +520,9 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                         <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={busy}>
                             Abbrechen
                         </Button>
-                        <Button type="button" onClick={handleUpload} disabled={!files.length || busy}>
+                        <Button type="button" onClick={handleUpload} disabled={!items.length || busy}>
                             <Upload className="w-4 h-4 mr-2" />
-                            {busy ? 'Wird hochgeladen …' : `${files.length || ''} Hochladen`.trim()}
+                            {busy ? 'Wird analysiert & gespeichert …' : `${items.length || ''} in Mediathek importieren`.trim()}
                         </Button>
                     </div>
                 </div>
