@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button, Input } from '@shadcn/ui';
 import { Search, Upload, Moon, Sun, HelpCircle, X, Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import Logo from '@/components/Logo.jsx';
@@ -43,28 +43,43 @@ export default function TopBar({
     sidebarCollapsed = false,
     onToggleSidebar,
 }) {
+    const [isDesktop, setIsDesktop] = useState(() =>
+        typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true
+    );
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(min-width: 768px)');
+        const onChange = e => setIsDesktop(e.matches);
+        setIsDesktop(mq.matches);
+        mq.addEventListener('change', onChange);
+        return () => mq.removeEventListener('change', onChange);
+    }, []);
+
     return (
         <header className="sticky top-0 z-30 border-b border-border bg-background">
             <div className="h-16 md:h-20 px-3 md:px-6 flex items-center gap-2 md:gap-4">
-                {/* Mobil: Off-Canvas-Sidebar öffnen/schließen */}
-                <Button
-                    variant="ghost"
-                    size="icon"
-                    className="md:hidden shrink-0"
-                    onClick={onMenu}
-                    aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
-                    aria-expanded={!!menuOpen}
-                    aria-controls="mobile-nav"
-                >
-                    {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-                </Button>
-
-                {/* Desktop: Sidebar ein-/ausklappen */}
-                {typeof onToggleSidebar === 'function' && (
+                {/* Mobil: Nur Burger-Button */}
+                {!isDesktop && (
                     <Button
                         variant="ghost"
                         size="icon"
-                        className="hidden md:inline-flex shrink-0"
+                        className="shrink-0"
+                        onClick={onMenu}
+                        aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
+                        aria-expanded={!!menuOpen}
+                        aria-controls="mobile-nav"
+                    >
+                        {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+                    </Button>
+                )}
+
+                {/* Desktop: Nur Sidebar-Einklapp-Button */}
+                {isDesktop && typeof onToggleSidebar === 'function' && (
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
                         onClick={onToggleSidebar}
                         aria-label={sidebarCollapsed ? 'Navigation ausklappen' : 'Navigation einklappen'}
                         aria-expanded={!sidebarCollapsed}
@@ -104,7 +119,7 @@ export default function TopBar({
                     <HelpCircle className="w-5 h-5" />
                 </Button>
             </div>
-            <SearchField query={query} onQuery={onQuery} className="md:hidden px-3 pb-3" />
+            {!isDesktop && <SearchField query={query} onQuery={onQuery} className="px-3 pb-3" />}
         </header>
     );
 }
