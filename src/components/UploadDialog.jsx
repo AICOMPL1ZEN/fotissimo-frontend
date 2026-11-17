@@ -26,7 +26,7 @@ import {
     Users,
     Trash2,
 } from 'lucide-react';
-import { imageThumb, videoPoster, draw } from '@/lib/thumbs.js';
+import { imageThumb, videoPoster } from '@/lib/thumbs.js';
 import { readExif, formatBytes } from '@/lib/exif.js';
 import { analyzeImage } from '@/lib/analyze.js';
 import { buildFromDetail } from '@/hooks/useLibrary.js';
@@ -58,6 +58,83 @@ function resolveMimeType(file) {
     return EXT_MIME_MAP[ext] || '';
 }
 
+function captureFromImgElement(imgEl, maxEdge = 1280, quality = 0.82) {
+    if (!imgEl) return null;
+    const srcW = imgEl.naturalWidth || imgEl.width || 0;
+    const srcH = imgEl.naturalHeight || imgEl.height || 0;
+    if (!srcW || !srcH) return null;
+
+    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(imgEl, 0, 0, targetW, targetH);
+
+    let dataUrl = '';
+    try {
+        dataUrl = canvas.toDataURL('image/webp', quality);
+    } catch {
+        dataUrl = '';
+    }
+    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 64) {
+        try {
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+        } catch {
+            dataUrl = '';
+        }
+    }
+    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 64) {
+        return null;
+    }
+    return {
+        thumb: dataUrl,
+        width: srcW,
+        height: srcH,
+    };
+}
+
+function fallbackFileToDataUrlThumb(file, maxEdge = 1280, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Datei konnte nicht gelesen werden'));
+        reader.onload = () => {
+            const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (!rawDataUrl) {
+                reject(new Error('Leere Bilddaten'));
+                return;
+            }
+            const img = new Image();
+            img.onload = () => {
+                const captured = captureFromImgElement(img, maxEdge, quality);
+                if (captured && captured.thumb) {
+                    resolve(captured);
+                } else {
+                    resolve({
+                        thumb: rawDataUrl,
+                        width: img.naturalWidth || 1280,
+                        height: img.naturalHeight || 960,
+                    });
+                }
+            };
+            img.onerror = () => {
+                resolve({
+                    thumb: rawDataUrl,
+                    width: 1280,
+                    height: 960,
+                });
+            };
+            img.src = rawDataUrl;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
 export async function persist(file, fields, me, spaceId) {
     const uploadedAt = new Date().toISOString();
     const mimeType = resolveMimeType(file) || file.type || 'image/jpeg';
@@ -83,7 +160,7 @@ export async function persist(file, fields, me, spaceId) {
         (typeof saved?.url === 'string' && saved.url.startsWith('http') ? saved.url : null) ||
         saved?.metadata?.s3Url ||
         null;
-    const bestSrc = remoteUrl || fields.thumb;
+    const bestSrc = remoteUrl || fields.thumb || saved?.thumb || saved?.metadata?.thumb || null;
     const entry = buildFromDetail(
         { id, name: file.name, mime_type: mimeType, created_at: uploadedAt, thumb: bestSrc, metadata },
         spaceId
@@ -99,7 +176,7 @@ export async function persist(file, fields, me, spaceId) {
     };
 }
 
-async function prepare(item) {
+async function prepare(item, liveImgEl) {
     const { file, previewUrl, capturedThumb, capturedWidth, capturedHeight } = item;
     const mimeType = resolveMimeType(file);
     const isVideo = VIDEO_TYPES.includes(mimeType) || mimeType.startsWith('video/');
@@ -107,19 +184,31 @@ async function prepare(item) {
     if (!isVideo && !isImage) throw new Error(`Format nicht unterstützt (${file.name})`);
     if (file.size > FILE_MAX_BYTES) throw new Error('Größer als 25 MB');
 
-    let preview;
+    let preview = null;
     if (isVideo) {
         preview = await videoPoster(file);
         if (preview.duration > VIDEO_MAX_SECONDS) throw new Error('Länger als 120 Sekunden');
-    } else if (capturedThumb && capturedThumb.startsWith('data:image/')) {
-        // Direkt das bereits aus dem sichtbaren <img>-Element im Dialog erzeugte HD-Thumbnail nutzen!
-        preview = {
-            thumb: capturedThumb,
-            width: capturedWidth || 1280,
-            height: capturedHeight || 960,
-        };
     } else {
-        preview = await imageThumb(file, 1280, 0.82, previewUrl);
+        if (capturedThumb && capturedThumb.startsWith('data:image/')) {
+            preview = {
+                thumb: capturedThumb,
+                width: capturedWidth || 1280,
+                height: capturedHeight || 960,
+            };
+        }
+        if (!preview?.thumb && liveImgEl) {
+            preview = captureFromImgElement(liveImgEl, 1280, 0.82);
+        }
+        if (!preview?.thumb) {
+            try {
+                preview = await imageThumb(file, 1280, 0.82, previewUrl);
+            } catch (err) {
+                console.warn('[Fotissimo] imageThumb fehlgeschlagen, nutze FileReader-Fallback:', err);
+            }
+        }
+        if (!preview?.thumb || !String(preview.thumb).startsWith('data:image/')) {
+            preview = await fallbackFileToDataUrlThumb(file, 1280, 0.82);
+        }
     }
 
     let exif = {};
@@ -137,8 +226,8 @@ async function prepare(item) {
             fileName: file.name,
             fileSize: file.size,
             format: mimeType,
-            width: preview.width,
-            height: preview.height,
+            width: preview.width || 1280,
+            height: preview.height || 960,
             ...(isVideo ? { duration: preview.duration } : {}),
             ...exif,
         },
@@ -166,6 +255,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
     const [busy, setBusy] = useState(false);
     const [dragOver, setDragOver] = useState(false);
     const inputRef = useRef(null);
+    const imgRefs = useRef({});
 
     const mark = (id, s) => setStatus(prev => ({ ...prev, [id]: s }));
 
@@ -174,6 +264,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
             items.forEach(it => {
                 if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
             });
+            imgRefs.current = {};
             setItems([]);
             setStatus({});
             setDragOver(false);
@@ -212,18 +303,21 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
         });
     }
 
-    // Sobald das Vorschau-<img> im Dialog geladen ist, sichern wir sofort die echten Pixel als HD-WebP!
     function handlePreviewLoaded(id, imgEl) {
         if (!imgEl) return;
+        imgRefs.current[id] = imgEl;
         try {
-            const w = imgEl.naturalWidth || imgEl.width || 1280;
-            const h = imgEl.naturalHeight || imgEl.height || 960;
-            const capturedThumb = draw(imgEl, w, h, 1280, 0.82);
-            if (capturedThumb && capturedThumb.startsWith('data:image/')) {
+            const captured = captureFromImgElement(imgEl, 1280, 0.82);
+            if (captured && captured.thumb) {
                 setItems(prev =>
                     prev.map(it =>
                         it.id === id
-                            ? { ...it, capturedThumb, capturedWidth: w, capturedHeight: h }
+                            ? {
+                                  ...it,
+                                  capturedThumb: captured.thumb,
+                                  capturedWidth: captured.width,
+                                  capturedHeight: captured.height,
+                              }
                             : it
                     )
                 );
@@ -235,6 +329,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
 
     function removeItem(id) {
         if (busy) return;
+        delete imgRefs.current[id];
         setItems(prev => {
             const target = prev.find(p => p.id === id);
             if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
@@ -252,6 +347,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
         items.forEach(it => {
             if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
         });
+        imgRefs.current = {};
         setItems([]);
         setStatus({});
     }
@@ -270,7 +366,7 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
             const { id, file } = currentItem;
             try {
                 mark(id, { state: 'work', text: 'HD-Vorschau & EXIF …' });
-                const prep = await prepare(currentItem);
+                const prep = await prepare(currentItem, imgRefs.current[id]);
 
                 mark(id, { state: 'work', text: 'KI-Analyse …' });
                 let aiResult = null;
@@ -427,6 +523,9 @@ export default function UploadDialog({ open, onOpenChange, me, spaceId, onUpload
                                                     <Film className="h-5 w-5 text-muted-foreground" />
                                                 ) : (it.capturedThumb || it.previewUrl) ? (
                                                     <img
+                                                        ref={el => {
+                                                            if (el) imgRefs.current[it.id] = el;
+                                                        }}
                                                         src={it.capturedThumb || it.previewUrl}
                                                         alt={it.file.name}
                                                         onLoad={e => {
