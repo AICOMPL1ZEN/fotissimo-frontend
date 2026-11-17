@@ -1,10 +1,30 @@
-function loadImage(url) {
+function loadImageFromUrl(url, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Bild konnte nicht gelesen werden.'));
+    const timer = setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      reject(new Error('Zeitüberschreitung beim Laden des Bildes.'));
+    }, timeoutMs);
+
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('Bild konnte nicht über URL geladen werden.'));
+    };
     img.src = url;
+  });
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Datei konnte nicht per FileReader gelesen werden.'));
+    reader.readAsDataURL(file);
   });
 }
 
@@ -19,7 +39,7 @@ function once(el, event, ms = 15000) {
 function encodeCanvas(canvas, quality) {
   try {
     const webp = canvas.toDataURL('image/webp', quality);
-    if (webp && webp.startsWith('data:image/webp')) {
+    if (webp && webp.startsWith('data:image/webp') && webp.length > 200) {
       return webp;
     }
   } catch {
@@ -29,22 +49,32 @@ function encodeCanvas(canvas, quality) {
 }
 
 function draw(source, w, h, max, quality) {
-  const safeW = w || 1280;
-  const safeH = h || 960;
+  const safeW = Number(w) > 0 ? Number(w) : 1280;
+  const safeH = Number(h) > 0 ? Number(h) : 960;
   const scale = Math.min(1, max / Math.max(safeW, safeH, 1));
+  const targetW = Math.max(1, Math.round(safeW * scale));
+  const targetH = Math.max(1, Math.round(safeH * scale));
+
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(safeW * scale));
-  canvas.height = Math.max(1, Math.round(safeH * scale));
+  canvas.width = targetW;
+  canvas.height = targetH;
   const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D-Canvas-Kontext nicht verfügbar.');
+
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return encodeCanvas(canvas, quality);
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(source, 0, 0, targetW, targetH);
+
+  const encoded = encodeCanvas(canvas, quality);
+  // Canvas-Speicher auf Smartphones sofort wieder freigeben
+  canvas.width = 1;
+  canvas.height = 1;
+  return encoded;
 }
 
-// Erzeugt ein sauberes Platzhalter-Thumbnail, falls der Browser ein Spezialformat (z.B. HEIC/CMYK/RAW) lokal nicht dekodieren kann
+// Erzeugt ein sauberes Platzhalter-Thumbnail nur noch dann, wenn wirklich alle 4 Dekodier-Stufen fehlschlagen
 function createFallbackThumb(file, max = 800, quality = 0.85) {
   const canvas = document.createElement('canvas');
   canvas.width = max;
@@ -78,35 +108,72 @@ function createFallbackThumb(file, max = 800, quality = 0.85) {
 }
 
 export async function imageThumb(file, max = 1280, quality = 0.85) {
-  // 1. Versuch: Moderne createImageBitmap-API (stabiler bei großen Fotos & EXIF-Rotation)
+  // Stufe 1: Klassisches HTMLImageElement über Object-URL (identisch zur funktionierenden Vorschau im UploadDialog!)
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadImageFromUrl(objectUrl);
+      const w = img.naturalWidth || img.width || 1280;
+      const h = img.naturalHeight || img.height || 960;
+      const thumb = draw(img, w, h, max, quality);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      return { thumb, width: w, height: h };
+    } catch (err1) {
+      URL.revokeObjectURL(objectUrl);
+      throw err1;
+    }
+  } catch {
+    // Weiter zu Stufe 2
+  }
+
+  // Stufe 2: createImageBitmap MIT direktem Hardware-Downscaling (verhindert RAM-Crash bei 12MP/50MP S21+ Fotos)
   if (typeof createImageBitmap === 'function') {
     try {
-      const bitmap = await createImageBitmap(file);
+      let bitmap;
       try {
-        const thumb = draw(bitmap, bitmap.width, bitmap.height, max, quality);
-        return { thumb, width: bitmap.width, height: bitmap.height };
+        bitmap = await createImageBitmap(file, {
+          resizeWidth: max,
+          resizeQuality: 'high',
+        });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      try {
+        const w = bitmap.width || 1280;
+        const h = bitmap.height || 960;
+        const thumb = draw(bitmap, w, h, max, quality);
+        return { thumb, width: w, height: h };
       } finally {
-        if (typeof bitmap.close === 'function') bitmap.close();
+        if (bitmap && typeof bitmap.close === 'function') bitmap.close();
       }
     } catch {
-      // Weiter zu Versuch 2
+      // Weiter zu Stufe 3
     }
   }
 
-  // 2. Versuch: Klassisches HTMLImageElement über Object-URL
-  const url = URL.createObjectURL(file);
+  // Stufe 3: FileReader DataURL (100% stabil auf Android, wenn Content-URIs bei createObjectURL abbrechen)
   try {
-    const img = await loadImage(url);
-    const w = img.naturalWidth || img.width || 1280;
-    const h = img.naturalHeight || img.height || 960;
-    return { thumb: draw(img, w, h, max, quality), width: w, height: h };
-  } catch (err) {
-    console.warn('[Fotissimo] Lokale Bildvorschau fehlgeschlagen, nutze Platzhalter für:', file && file.name, err);
-    // 3. Versuch: Upload nicht abbrechen, sondern sauberen Platzhalter liefern
-    return createFallbackThumb(file, 800, quality);
-  } finally {
-    URL.revokeObjectURL(url);
+    const rawDataUrl = await readFileAsDataUrl(file);
+    if (rawDataUrl && rawDataUrl.startsWith('data:image/')) {
+      try {
+        const img = await loadImageFromUrl(rawDataUrl);
+        const w = img.naturalWidth || img.width || 1280;
+        const h = img.naturalHeight || img.height || 960;
+        const thumb = draw(img, w, h, max, quality);
+        return { thumb, width: w, height: h };
+      } catch {
+        // Falls selbst das Canvas-Zeichnen scheitert, aber wir eine gültige Bild-DataURL unter 2.5 MB haben -> direkt nutzen!
+        if (rawDataUrl.length < 3500000) {
+          return { thumb: rawDataUrl, width: 1280, height: 960 };
+        }
+      }
+    }
+  } catch (err3) {
+    console.warn('[Fotissimo] Alle Bild-Dekodier-Stufen fehlgeschlagen für:', file && file.name, err3);
   }
+
+  // Stufe 4: Letzter Notanker Platzhalter
+  return createFallbackThumb(file, 800, quality);
 }
 
 export async function probeVideo(file) {
@@ -121,7 +188,7 @@ export async function probeVideo(file) {
   } catch {
     return { duration: 0, width: 1280, height: 720 };
   } finally {
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
@@ -142,6 +209,6 @@ export async function videoPoster(file, max = 1280, quality = 0.85) {
     console.warn('[Fotissimo] Video-Poster fehlgeschlagen, nutze Platzhalter:', file && file.name, err);
     return { ...createFallbackThumb(file, 800, quality), duration: 0 };
   } finally {
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
