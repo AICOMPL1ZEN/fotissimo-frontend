@@ -19,6 +19,7 @@ async function pool(items, limit, fn) {
 
 function resolveBestImageSrc(d) {
     const md = d?.metadata || {};
+    if (md.deleted === true || md.kind === 'hide') return null;
     const candidates = [
         md.s3Url,
         typeof d?.url === 'string' && !d.url.startsWith('blob:') ? d.url : null,
@@ -46,7 +47,13 @@ function resolveBestImageSrc(d) {
 export function managedWithThumb(d) {
     if (!d || typeof d !== 'object') return false;
     const md = d?.metadata || {};
-    if (md.kind === 'hide' || md.kind === 'albums_config' || String(d?.name || '').startsWith('fotissimo-')) {
+    const nameStr = String(d?.name || d?.title || md?.title || '');
+    if (
+        md.deleted === true ||
+        md.kind === 'hide' ||
+        md.kind === 'albums_config' ||
+        nameStr.startsWith('fotissimo-')
+    ) {
         return false;
     }
     const hasValidSource = !md.source || LEGACY_SOURCES.includes(md.source) || md.source === SOURCE;
@@ -185,22 +192,37 @@ export default function useLibrary() {
                     cursor = page?.hasMore ? page.nextCursor : null;
                 } while (cursor && rows.length < 5000);
 
-                if (info?.id) {
-                    const prefix = `fotissimo-hide-${info.id}-`;
-                    const ids = new Set();
-                    let before = null;
-                    await pool(rows.filter(r => (r.name || '').startsWith(prefix)), 4, async m => {
-                        const md = (await kb.get(m.id)).metadata || {};
-                        if (md.kind !== 'hide' || (md.userId && md.userId !== info.id)) return;
-                        (md.ids || []).forEach(x => ids.add(x));
-                        before = maxIso(before, md.before);
-                    });
-                    if (!alive) return;
-                    setKbHidden({ ids: [...ids], before });
-                }
+                // Alle gelöschten / ausgeblendeten Einträge geräteübergreifend einsammeln
+                const ids = new Set();
+                let before = null;
+                const hideMarkers = rows.filter(r => {
+                    const nm = String(r?.name || r?.title || '');
+                    const md = r?.metadata || {};
+                    return nm.startsWith('fotissimo-hide-') || md.kind === 'hide' || md.deleted === true;
+                });
+
+                await pool(hideMarkers, 4, async m => {
+                    try {
+                        const md = m?.metadata && (m.metadata.kind === 'hide' || m.metadata.deleted === true)
+                            ? m.metadata
+                            : ((await kb.get(m.id))?.metadata || {});
+                        if (md.deleted === true && m.id) {
+                            ids.add(String(m.id).replace(/^kb-/, ''));
+                        }
+                        if (md.kind === 'hide') {
+                            (md.ids || []).forEach(x => ids.add(String(x).replace(/^kb-/, '')));
+                            before = maxIso(before, md.before);
+                        }
+                    } catch {
+                        // ignorieren
+                    }
+                });
+
+                if (!alive) return;
+                setKbHidden({ ids: [...ids], before });
 
                 const cands = rows
-                    .filter(r => managedWithThumb(r))
+                    .filter(r => !ids.has(String(r.id).replace(/^kb-/, '')) && managedWithThumb(r))
                     .sort((a, b) => rowTime(b).localeCompare(rowTime(a)));
                 setCandidates(cands);
                 await ready;
@@ -232,7 +254,16 @@ export default function useLibrary() {
         return () => { alive = false; };
     }, [hydrate, setFavIds]);
 
-    const hiddenSet = useMemo(() => new Set([...hiddenIds, ...kbHidden.ids]), [hiddenIds, kbHidden.ids]);
+    const hiddenSet = useMemo(() => {
+        const raw = [...hiddenIds, ...kbHidden.ids];
+        const expanded = [];
+        for (const id of raw) {
+            const clean = String(id).replace(/^kb-/, '');
+            expanded.push(clean, `kb-${clean}`);
+        }
+        return new Set(expanded);
+    }, [hiddenIds, kbHidden.ids]);
+
     const cutoff = maxIso(hiddenBefore, kbHidden.before);
 
     const photos = useMemo(() => {
@@ -354,10 +385,11 @@ export default function useLibrary() {
     }, [setOverlay, hiddenSet, syncPhotoMetadataToServer]);
 
     const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
-        if (!me?.id) return;
-        await kb.save(`fotissimo-hide-${me.id}-${Date.now()}.json`, JSON.stringify({ ids, before }), {
+        const userId = me?.id || me?.email || 'global';
+        const cleanIds = ids.map(x => String(x).replace(/^kb-/, ''));
+        await kb.save(`fotissimo-hide-${userId}-${Date.now()}.json`, JSON.stringify({ ids: cleanIds, before }), {
             mimeType: 'application/json',
-            metadata: { source: SOURCE, kind: 'hide', userId: me.id, ids, before },
+            metadata: { source: SOURCE, kind: 'hide', userId, ids: cleanIds, before },
         });
     }, [me]);
 
@@ -381,9 +413,11 @@ export default function useLibrary() {
             }
             return next;
         });
-        setCandidates(prev => prev.filter(r => !kbIdSet.has(r.id) && !entryIdSet.has(r.id)));
+        setCandidates(prev => prev.filter(r => !kbIdSet.has(String(r.id).replace(/^kb-/, '')) && !entryIdSet.has(r.id)));
         setFavIds(prev => prev.filter(id => !entryIdSet.has(id) && !kbIdSet.has(id)));
         setOverlay(prev => compactOverlay(prev, new Set([...kbIdSet, ...entryIdSet])));
+        setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
+        setKbHidden(prev => ({ ...prev, ids: [...new Set([...prev.ids, ...kbIdSet])] }));
 
         const deleteFn = typeof kb.remove === 'function'
             ? kb.remove.bind(kb)
@@ -393,28 +427,55 @@ export default function useLibrary() {
                     ? kb.del.bind(kb)
                     : null;
 
-        if (deleteFn) {
-            await pool([...kbIdSet], 4, async id => {
+        // 1. Server-seitig als gelöscht markieren + physisch löschen
+        await pool([...kbIdSet], 4, async id => {
+            // a) Eintrag in PostgreSQL sofort als Tombstone (deleted: true, kind: 'hide', thumb: '') überschreiben,
+            //    falls DELETE /kb/:id vom Server ignoriert wird oder fehlschlägt
+            try {
+                await kb.save({
+                    id,
+                    name: `fotissimo-hide-${id}`,
+                    title: `fotissimo-hide-${id}`,
+                    mimeType: 'application/json',
+                    size: 0,
+                    thumb: '',
+                    metadata: {
+                        source: SOURCE,
+                        kind: 'hide',
+                        deleted: true,
+                        ids: [id],
+                        deletedAt: new Date().toISOString(),
+                    },
+                });
+            } catch {
+                // ignorieren, falls Update nicht unterstützt
+            }
+
+            // b) Echtes DELETE /kb/:id versuchen
+            if (deleteFn) {
                 try {
                     await deleteFn(id);
                 } catch (e) {
-                    console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback aktiv', id, e?.message);
-                    setHiddenIds(prev => [...new Set([...prev, id])]);
+                    console.warn('Fotissimo: Löschen in KB fehlgeschlagen, Fallback-Marker aktiv', id, e?.message);
                 }
-            });
-        } else {
-            setHiddenIds(prev => [...new Set([...prev, ...kbIdSet])]);
-            try {
-                await writeHideMarker({ ids: [...kbIdSet] });
-            } catch (e) {
-                console.warn('Fotissimo: Lösch-Marker konnte nicht geschrieben werden', e?.message);
             }
+        });
+
+        // 2. Zusätzlich globalen Hide-Marker schreiben (für alle Geräte)
+        try {
+            await writeHideMarker({ ids: [...kbIdSet] });
+        } catch (e) {
+            console.warn('Fotissimo: Lösch-Marker konnte nicht geschrieben werden', e?.message);
         }
     }, [setFavIds, setOverlay, setHiddenIds, writeHideMarker]);
 
     const hide = useCallback(async kbIds => remove(kbIds), [remove]);
 
     const resetAll = useCallback(async () => {
+        const allKbIds = [
+            ...candidates.map(r => String(r.id).replace(/^kb-/, '')),
+            ...Object.values(details).map(d => String(d.kbId || d.id).replace(/^kb-/, '')),
+        ];
         setSession([]);
         setDetails({});
         setCandidates([]);
@@ -425,16 +486,15 @@ export default function useLibrary() {
         try {
             if (typeof kb.clear === 'function') {
                 await kb.clear();
-            } else {
-                const now = new Date().toISOString();
-                setHiddenBefore(now);
-                await writeHideMarker({ before: now });
             }
+            const now = new Date().toISOString();
+            setHiddenBefore(now);
+            await writeHideMarker({ ids: allKbIds, before: now });
             toast.success('Galerie vollständig geleert');
         } catch (e) {
             toast.error('Zurücksetzen fehlgeschlagen', { description: e?.message });
         }
-    }, [setFavIds, setHiddenIds, setHiddenBefore, setOverlay, writeHideMarker]);
+    }, [candidates, details, setFavIds, setHiddenIds, setHiddenBefore, setOverlay, writeHideMarker]);
 
     const ensureMore = useCallback((count = 24) => {
         const next = candidates.filter(r => !tried.current.has(r.id)).slice(0, count);
