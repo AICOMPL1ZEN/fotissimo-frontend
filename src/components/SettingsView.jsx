@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Input, Label, Switch, Button } from '@shadcn/ui';
+import { Input, Label, Switch, Button, Badge } from '@shadcn/ui';
 import {
     CheckCircle2,
     Server,
@@ -8,6 +8,8 @@ import {
     Trash2,
     HardDrive,
     Lock,
+    Cpu,
+    Cloud,
 } from 'lucide-react';
 import ConfirmDialog from '@/components/ConfirmDialog.jsx';
 import { ACCENTS } from '@/data/sample.js';
@@ -33,7 +35,16 @@ function Block({ title, children }) {
     );
 }
 
-export default function SettingsView({ org, setOrg, dark, setDark, onReset, usedBytes = 0, totalGb = 15 }) {
+export default function SettingsView({
+    org,
+    setOrg,
+    dark,
+    setDark,
+    onReset,
+    usedBytes = 0,
+    totalGb = 15,
+    storageStats = { totalCount: 0, r2Count: 0, pgCount: 0, r2CustomDomainConfigured: false },
+}) {
     const [name, setName] = useState(org?.name || 'AI COMPL1ZEN UG · Fotissimo');
     const [confirm, setConfirm] = useState(false);
 
@@ -74,12 +85,14 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
     const totalBytes = quotaGb * 1024 * 1024 * 1024;
     const usagePercent = Math.min(100, ((Number(usedBytes) || 0) / totalBytes) * 100);
 
+    const r2Active = storageStats.r2Count > 0 || storageStats.r2CustomDomainConfigured;
+
     return (
         <div className="max-w-3xl space-y-10 pb-12">
             <div>
                 <h1 className="text-2xl font-bold text-foreground">Einstellungen</h1>
                 <p className="text-sm text-muted-foreground mt-1">
-                    Verwaltung von Organisation, Darstellung, Server-Speicher und Datenschutz.
+                    Verwaltung von Organisation, Darstellung, Server-Speicher, Cloudflare R2 (Class B) und Datenschutz.
                 </p>
             </div>
 
@@ -122,18 +135,19 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
                 </div>
             </Block>
 
-            <Block title="Speicherorte & Server-Infrastruktur">
+            <Block title="Speicherorte, Cloudflare R2 (Class B) & VPS-Infrastruktur">
                 <div className="grid gap-3">
+                    {/* 1. Primärkatalog & Metadaten: PostgreSQL */}
                     <div className="rounded-lg border border-border bg-card p-4 space-y-3">
                         <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-3">
                                 <Database className="w-5 h-5 text-primary mt-0.5 shrink-0" />
                                 <div>
                                     <p className="text-sm font-bold text-foreground">
-                                        Primärspeicher · PostgreSQL-Mediathek (fotissimo-postgres)
+                                        Metadaten-Katalog & Inline-Speicher · PostgreSQL (fotissimo-postgres)
                                     </p>
                                     <p className="text-xs text-muted-foreground mt-0.5">
-                                        Persistente Speicherung von HD-WebP-Vorschauen, Metadaten, Alben und Schlagwörtern über{' '}
+                                        Persistente Speicherung von EXIF/GPS-Metadaten, KI-Schlagwörtern, Alben, Freigabe-Tokens und 1280px-HD-WebP-Vorschauen über{' '}
                                         <span className="font-mono">api.fotissimo.compl1zen.de</span>.
                                     </p>
                                 </div>
@@ -146,7 +160,9 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
 
                         <div className="space-y-1.5 pt-1">
                             <div className="flex justify-between text-xs text-muted-foreground">
-                                <span>Aktuell belegtes Medienvolumen</span>
+                                <span>
+                                    Aktuell belegtes Medienvolumen ({storageStats.totalCount} Medien: {storageStats.pgCount} PostgreSQL · {storageStats.r2Count} R2)
+                                </span>
                                 <span className="font-medium text-foreground">
                                     {formatBytes(usedBytes)} von {quotaGb} GB Kontingent
                                 </span>
@@ -160,39 +176,61 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
                         </div>
                     </div>
 
-                    <div className="rounded-lg border border-border bg-card p-4 flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                            <Server className="w-5 h-5 text-primary mt-0.5 shrink-0" />
-                            <div>
-                                <p className="text-sm font-bold text-foreground">
-                                    DSGVO-konformes Hosting auf eigenem Linux-Server (Deutschland)
-                                </p>
-                                <p className="text-xs text-muted-foreground mt-0.5">
-                                    Betrieb auf dediziertem Ubuntu LTS VPS im deutschen IONOS-Rechenzentrum (TLS-verschlüsselt, geschlossene Datenbank-Ports).
-                                </p>
+                    {/* 2. Cloudflare R2 Object Storage (Class B Read-Optimiert) */}
+                    <div className="rounded-lg border border-border bg-card p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                                <Cloud className="w-5 h-5 text-primary mt-0.5 shrink-0" />
+                                <div>
+                                    <p className="text-sm font-bold text-foreground">
+                                        Cloudflare R2 Object Storage · Class B Read-Architektur (EU Jurisdiction)
+                                    </p>
+                                    <p className="text-xs text-muted-foreground mt-0.5">
+                                        Vorbereitet auf S3-kompatible Auslieferung ohne Egress-Gebühren (0,00 €/GB). Der Katalog bleibt in PostgreSQL (vermeidet teure Class A <span className="font-mono">ListObjects</span>-Aufrufe); Bildabrufe und öffentliche Share-Links nutzen reine Class B <span className="font-mono">GetObject</span>-Reads (10 Mio./Monat inklusive).
+                                    </p>
+                                </div>
                             </div>
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-primary shrink-0">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {r2Active ? 'R2 Aktiv' : 'Code Ready (Class B)'}
+                            </span>
                         </div>
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-primary shrink-0">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Produktiv
-                        </span>
+                        <div className="flex flex-wrap gap-1.5 pt-1 pl-8">
+                            <Badge variant="outline" className="text-[11px]">Storage Class: Standard (EU)</Badge>
+                            <Badge variant="outline" className="text-[11px]">Spalten: s3_key / s3_url aktiv</Badge>
+                            <Badge variant="outline" className="text-[11px]">Fallback: PostgreSQL HD-WebP</Badge>
+                        </div>
                     </div>
 
-                    <div className="rounded-lg border border-border bg-muted/30 p-4 flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                            <HardDrive className="w-5 h-5 text-muted-foreground mt-0.5 shrink-0" />
-                            <div>
-                                <p className="text-sm font-bold text-foreground">
-                                    S3-Objektspeicher für unkomprimierte RAW- & Video-Originale
-                                </p>
-                                <p className="text-xs text-muted-foreground mt-0.5">
-                                    Optionale Ausbaustufe für große Videodateien. Aktuell werden alle Uploads als hochauflösende 1280px-HD-WebP-Medien direkt in PostgreSQL gesichert.
-                                </p>
+                    {/* 3. IONOS VPS L+ & Upgrade-Evaluation */}
+                    <div className="rounded-lg border border-border bg-card p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                                <Server className="w-5 h-5 text-primary mt-0.5 shrink-0" />
+                                <div>
+                                    <p className="text-sm font-bold text-foreground">
+                                        DSGVO-konformes Hosting auf eigenem Linux-Server (IONOS Deutschland)
+                                    </p>
+                                    <p className="text-xs text-muted-foreground mt-0.5">
+                                        Betrieb auf dediziertem Ubuntu LTS VPS mit Coolify &amp; Traefik (TLS-verschlüsselt, geschlossene Datenbank-Ports).
+                                    </p>
+                                </div>
                             </div>
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-primary shrink-0">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Produktiv
+                            </span>
                         </div>
-                        <span className="inline-flex items-center rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground shrink-0">
-                            Ausbaustufe
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2 pt-1 pl-8 text-xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 font-medium text-foreground">
+                                <Cpu className="w-3.5 h-3.5 text-primary" />
+                                Ist-Stand: VPS L+ (4 vCores · 8 GB RAM · 240 GB NVMe)
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5">
+                                <HardDrive className="w-3.5 h-3.5" />
+                                Skalierungsziel: VPS XL (8 vCores · 16 GB RAM) + R2 Offload
+                            </span>
+                        </div>
                     </div>
                 </div>
             </Block>
@@ -212,10 +250,10 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
 
                     <ul className="list-disc pl-5 space-y-2 text-sm text-foreground">
                         <li>
-                            <strong>Datenhoheit & Serverstandort Deutschland:</strong> Sämtliche Kontodaten, Vorschaubilder und Metadaten werden ausschließlich auf unserem eigenen Linux-Server in einem deutschen Rechenzentrum (IONOS SE) verarbeitet und gespeichert.
+                            <strong>Datenhoheit &amp; Serverstandort Deutschland / EU:</strong> Sämtliche Kontodaten, Vorschaubilder und Metadaten werden ausschließlich auf unserem eigenen Linux-Server in einem deutschen Rechenzentrum (IONOS SE) sowie optional in EU-gebundenem Objektspeicher (Jurisdiction EU) verarbeitet.
                         </li>
                         <li>
-                            <strong>Sichtbarkeit & Zugriffsschutz:</strong> Deine hochgeladenen Fotos und Metadaten sind geschützt und über deine persönliche Benutzer-ID in der Datenbank zugeordnet. Der Zugriff erfolgt ausschließlich über verschlüsselte HTTPS-Verbindungen.
+                            <strong>Geschütztes Teilen &amp; GPS-Standortschutz:</strong> Beim Erstellen öffentlicher Freigabelinks werden EXIF-GPS-Koordinaten und genaue Ortsangaben standardmäßig ausgeblendet, um private Aufnahmeorte zu schützen. Freigaben können jederzeit mit einem Klick widerrufen werden.
                         </li>
                         <li>
                             <strong>Keine biometrische Gesichtserkennung:</strong> Personen werden ausschließlich mit manuell vergebenen Vornamen getaggt. Es findet zu keinem Zeitpunkt eine biometrische Vermessung oder automatische Gesichtserkennung statt.
@@ -241,7 +279,7 @@ export default function SettingsView({ org, setOrg, dark, setDark, onReset, used
                             rel="noopener noreferrer"
                             className="underline hover:text-foreground"
                         >
-                            Impressum & vollständige Datenschutzerklärung (AI COMPL1ZEN UG)
+                            Impressum &amp; vollständige Datenschutzerklärung (AI COMPL1ZEN UG)
                         </a>
                     </div>
                 </div>
