@@ -9,6 +9,12 @@ const maxIso = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
 const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
 const rowTime = r => r.updated_at || r.created_at || '';
 
+// Optionale Cloudflare R2 Custom-Domain (Class B GetObject / Edge-Cache ohne ListObjects)
+const R2_PUBLIC_BASE =
+    (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_R2_PUBLIC_BASE_URL)
+        ? String(import.meta.env.VITE_R2_PUBLIC_BASE_URL).replace(/\/+$/, '')
+        : '';
+
 async function pool(items, limit, fn) {
     let i = 0;
     const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -17,11 +23,42 @@ async function pool(items, limit, fn) {
     await Promise.all(workers);
 }
 
+function generateShareToken() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID().replace(/-/g, '');
+    }
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Löst eine Cloudflare R2 (Class B GetObject) URL auf, sofern s3_url oder s3_key vorhanden ist.
+ * Vermeidet jegliche Class A ListObjects-Operationen.
+ */
+export function resolveR2ClassBUrl(d) {
+    if (!d || typeof d !== 'object') return null;
+    const md = d?.metadata || {};
+    const directUrl = d?.s3_url || d?.s3Url || md?.s3Url || md?.r2Url || null;
+    if (typeof directUrl === 'string' && /^https?:\/\//i.test(directUrl.trim())) {
+        return directUrl.trim();
+    }
+    const objectKey = d?.s3_key || d?.s3Key || md?.s3Key || md?.r2Key || null;
+    if (R2_PUBLIC_BASE && typeof objectKey === 'string' && objectKey.trim().length > 0) {
+        const cleanKey = objectKey.trim().replace(/^\/+/, '');
+        return `${R2_PUBLIC_BASE}/${cleanKey}`;
+    }
+    return null;
+}
+
 function resolveBestImageSrc(d) {
     const md = d?.metadata || {};
     if (md.deleted === true || md.kind === 'hide') return null;
+
+    // 1. Priorität: Cloudflare R2 / S3 Class-B Direct Read URL (entlastet VPS RAM & PostgreSQL)
+    const r2Url = resolveR2ClassBUrl(d);
+    if (r2Url) return r2Url;
+
+    // 2. Fallback: In PostgreSQL (fotissimo-postgres) gespeicherte 1280px WebP/JPEG Vorschau
     const candidates = [
-        md.s3Url,
         typeof d?.url === 'string' && !d.url.startsWith('blob:') ? d.url : null,
         d?.thumb,
         d?.thumb_data_url,
@@ -70,12 +107,32 @@ export function managedWithThumb(d) {
     return hasValidSource && (hasValidThumb || isMedia);
 }
 
+export function normalizeShareConfig(rawShare, fallbackOwner = '') {
+    const sc = rawShare && typeof rawShare === 'object' ? rawShare : {};
+    const sharedWith = Array.isArray(sc.sharedWith)
+        ? [...new Set(sc.sharedWith.map(u => String(u || '').trim().toLowerCase()).filter(Boolean))]
+        : [];
+    return {
+        isPublic: Boolean(sc.isPublic),
+        token: typeof sc.token === 'string' ? sc.token : null,
+        hideGps: sc.hideGps !== undefined ? Boolean(sc.hideGps) : true, // DSGVO-Default: GPS im externen Link ausblenden
+        allowDownload: sc.allowDownload !== undefined ? Boolean(sc.allowDownload) : true,
+        sharedWith,
+        sharedBy: sc.sharedBy || fallbackOwner || '',
+        updatedAt: sc.updatedAt || null,
+        expiresAt: sc.expiresAt || null,
+    };
+}
+
 export function buildFromDetail(d) {
     const md = d?.metadata || {};
     const fm = md.fileMeta || {};
     const createdAt = md.uploadedAt || d?.updated_at || d?.created_at || new Date().toISOString();
+    const r2Url = resolveR2ClassBUrl(d);
     const bestSrc = resolveBestImageSrc(d);
     const fileSize = Number(fm.fileSize ?? d?.size ?? d?.size_bytes ?? md.size ?? 0) || 0;
+    const s3Key = d?.s3_key || d?.s3Key || md?.s3Key || md?.r2Key || null;
+    const share = normalizeShareConfig(md.share, md.uploadedBy || '');
 
     return {
         id: `kb-${String(d.id).replace(/^kb-/, '')}`,
@@ -97,6 +154,10 @@ export function buildFromDetail(d) {
         previewUrl: bestSrc,
         dataUrl: bestSrc,
         kbHref: bestSrc,
+        // Cloudflare R2 Class-B Metadaten
+        s3Key,
+        s3Url: r2Url,
+        storageProvider: r2Url ? 'r2-class-b' : 'postgres-inline',
         mimeType: d.mime_type || d.mimeType || fm.mimeType || 'image/jpeg',
         size: fileSize,
         uploadedBy: md.uploadedBy || '',
@@ -106,6 +167,7 @@ export function buildFromDetail(d) {
         aiTags: Array.isArray(md.aiTags) ? md.aiTags : [],
         aiCaption: md.aiCaption || '',
         aiText: md.aiText || '',
+        share,
         meta: {
             ...fm,
             fileSize,
@@ -129,6 +191,16 @@ export function compactOverlay(overlay, removedKbIds, budget = 60000) {
     if (size() > budget) Object.values(out).forEach(v => { if (v.history) v.history = v.history.slice(-1); });
     if (size() > budget) Object.values(out).forEach(v => { delete v.aiText; });
     return out;
+}
+
+export function buildPublicShareUrl(photo, shareConfig) {
+    if (!photo || !shareConfig?.token) return '';
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://fotissimo.compl1zen.de';
+    const cleanId = String(photo.kbId || photo.id || '').replace(/^kb-/, '');
+    const params = new URLSearchParams();
+    params.set('share', shareConfig.token);
+    if (cleanId) params.set('id', cleanId);
+    return `${origin}/?${params.toString()}`;
 }
 
 export default function useLibrary() {
@@ -160,7 +232,7 @@ export default function useLibrary() {
         };
         await pool(todo, limit, async r => {
             try {
-                const d = (r?.thumb || r?.metadata?.thumb) ? r : await kb.get(r.id);
+                const d = (r?.thumb || r?.metadata?.thumb || r?.s3_url || r?.metadata?.s3Url) ? r : await kb.get(r.id);
                 if (managedWithThumb(d)) {
                     const e = buildFromDetail(d, spaceRef.current);
                     buffer[e.id] = e;
@@ -274,17 +346,30 @@ export default function useLibrary() {
                 map.set(e.id, e);
             } else {
                 const sess = map.get(e.id);
-                const best = e.thumb || e.src || sess.thumb || sess.src || null;
+                const best = e.s3Url || sess.s3Url || e.thumb || e.src || sess.thumb || sess.src || null;
                 map.set(e.id, { ...e, ...sess, src: best, thumb: best, url: best, previewUrl: best, kbHref: best });
             }
         });
         const fav = new Set(favIds);
+        const myEmail = String(me?.email || '').trim().toLowerCase();
+        const myName = String(me?.name || me?.displayName || '').trim().toLowerCase();
+
         return [...map.values()]
             .filter(e => !(hiddenSet.has(e.kbId) || hiddenSet.has(e.id) || (cutoff && (e.createdAt || e.uploadedAt) <= cutoff)))
             .map(e => {
                 const localPatch = overlay[e.id] || {};
                 const isFav = localPatch.favorite !== undefined ? Boolean(localPatch.favorite) : (fav.has(e.id) || Boolean(e.favorite));
-                const bestImg = localPatch.thumb || localPatch.src || e.thumb || e.src || e.url || null;
+                const bestImg = localPatch.s3Url || e.s3Url || localPatch.thumb || localPatch.src || e.thumb || e.src || e.url || null;
+                const mergedShare = normalizeShareConfig(
+                    localPatch.share ? { ...(e.share || {}), ...localPatch.share } : e.share,
+                    e.uploadedBy
+                );
+                const isSharedWithMe = Boolean(
+                    (myEmail && mergedShare.sharedWith.includes(myEmail)) ||
+                    (myName && mergedShare.sharedWith.includes(myName))
+                );
+                const isSharedByMe = Boolean(mergedShare.isPublic || mergedShare.sharedWith.length > 0);
+
                 return {
                     ...e,
                     ...localPatch,
@@ -294,15 +379,33 @@ export default function useLibrary() {
                     previewUrl: bestImg,
                     kbHref: bestImg,
                     favorite: isFav,
+                    share: mergedShare,
+                    isSharedWithMe,
+                    isSharedByMe,
                 };
             })
             .sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
-    }, [session, details, hiddenSet, cutoff, overlay, favIds]);
+    }, [session, details, hiddenSet, cutoff, overlay, favIds, me]);
 
     const usedBytes = useMemo(
         () => photos.reduce((s, p) => s + (Number(p.meta?.fileSize ?? p.size ?? 0) || 0), 0),
         [photos]
     );
+
+    const storageStats = useMemo(() => {
+        let r2Count = 0;
+        let pgCount = 0;
+        for (const p of photos) {
+            if (p.storageProvider === 'r2-class-b' || p.s3Url) r2Count++;
+            else pgCount++;
+        }
+        return {
+            totalCount: photos.length,
+            r2Count,
+            pgCount,
+            r2CustomDomainConfigured: Boolean(R2_PUBLIC_BASE),
+        };
+    }, [photos]);
 
     const syncPhotoMetadataToServer = useCallback(async (entryId, patch = {}) => {
         const cleanId = String(entryId || '').replace(/^kb-/, '');
@@ -318,6 +421,11 @@ export default function useLibrary() {
         try {
             const existingRaw = await kb.get(cleanId).catch(() => null);
             const baseMeta = existingRaw?.metadata || {};
+            const mergedShare = normalizeShareConfig(
+                merged.share ? { ...(baseMeta.share || {}), ...merged.share } : baseMeta.share,
+                merged.uploadedBy || baseMeta.uploadedBy || me?.email || ''
+            );
+
             const nextMeta = {
                 ...baseMeta,
                 source: baseMeta.source || SOURCE,
@@ -334,6 +442,9 @@ export default function useLibrary() {
                 aiText: merged.aiText ?? baseMeta.aiText ?? '',
                 history: Array.isArray(merged.history) ? merged.history.slice(-8) : (baseMeta.history || []),
                 fileMeta: { ...(baseMeta.fileMeta || {}), ...(merged.meta || {}) },
+                share: mergedShare,
+                ...(merged.s3Key || baseMeta.s3Key ? { s3Key: merged.s3Key || baseMeta.s3Key } : {}),
+                ...(merged.s3Url || baseMeta.s3Url ? { s3Url: merged.s3Url || baseMeta.s3Url } : {}),
                 ...(bestThumb && !bestThumb.startsWith('blob:') ? { thumb: bestThumb } : {}),
             };
 
@@ -343,6 +454,8 @@ export default function useLibrary() {
                 title: nextMeta.title,
                 mimeType: merged.mimeType || existingRaw?.mimeType || existingRaw?.mime_type || 'image/jpeg',
                 size: Number(merged.meta?.fileSize ?? merged.size ?? existingRaw?.size ?? 0) || 0,
+                s3_key: merged.s3Key || existingRaw?.s3_key || baseMeta.s3Key || null,
+                s3_url: merged.s3Url || existingRaw?.s3_url || baseMeta.s3Url || null,
                 thumb: bestThumb && !bestThumb.startsWith('blob:') ? bestThumb : (existingRaw?.thumb || baseMeta.thumb || null),
                 metadata: nextMeta,
                 createdAt: merged.createdAt || existingRaw?.created_at || new Date().toISOString(),
@@ -350,7 +463,7 @@ export default function useLibrary() {
         } catch (err) {
             console.warn('[useLibrary] Server-Sync für Foto-Metadaten fehlgeschlagen:', cleanId, err?.message);
         }
-    }, [session, details, overlay]);
+    }, [session, details, overlay, me]);
 
     const addPhotos = useCallback(entries => {
         setSession(prev => [...entries, ...prev.filter(p => !entries.some(e => e.id === p.id))]);
@@ -383,6 +496,70 @@ export default function useLibrary() {
 
         syncPhotoMetadataToServer(normId, patch);
     }, [setOverlay, hiddenSet, syncPhotoMetadataToServer]);
+
+    /**
+     * Erzeugt oder aktualisiert die Freigabe (Öffentlicher Link + Teilen mit Fotissimo-Nutzer:innen)
+     */
+    const updateShareConfig = useCallback(async (id, sharePatch = {}) => {
+        const normId = String(id).startsWith('kb-') ? String(id) : `kb-${id}`;
+        const currentPhoto = photos.find(p => p.id === normId) || details[normId] || session.find(p => p.id === normId);
+        const currentShare = normalizeShareConfig(currentPhoto?.share, me?.email || me?.name || '');
+
+        const wantPublic = sharePatch.isPublic !== undefined ? Boolean(sharePatch.isPublic) : currentShare.isPublic;
+        const nextToken = wantPublic ? (currentShare.token || generateShareToken()) : currentShare.token;
+
+        const nextShare = normalizeShareConfig({
+            ...currentShare,
+            ...sharePatch,
+            isPublic: wantPublic,
+            token: nextToken,
+            sharedBy: currentShare.sharedBy || me?.email || me?.name || 'Fotissimo Nutzer:in',
+            updatedAt: new Date().toISOString(),
+        });
+
+        updateEntry(normId, { share: nextShare });
+        const shareUrl = nextShare.isPublic ? buildPublicShareUrl(currentPhoto || { id: normId }, nextShare) : '';
+        return { share: nextShare, shareUrl };
+    }, [photos, details, session, me, updateEntry]);
+
+    const revokeShareConfig = useCallback(async id => {
+        const normId = String(id).startsWith('kb-') ? String(id) : `kb-${id}`;
+        const resetShare = normalizeShareConfig({
+            isPublic: false,
+            token: null,
+            hideGps: true,
+            allowDownload: true,
+            sharedWith: [],
+            updatedAt: new Date().toISOString(),
+        });
+        updateEntry(normId, { share: resetShare });
+        return resetShare;
+    }, [updateEntry]);
+
+    /**
+     * Löst einen öffentlichen Share-Link (?share=<token>&id=<kbId>) auf – auch wenn das Bild noch nicht im prio-Batch war
+     */
+    const resolveSharedPhoto = useCallback(async (token, kbIdHint = null) => {
+        if (!token) return null;
+        const foundLocal = photos.find(p => p.share?.isPublic && p.share?.token === token);
+        if (foundLocal) return foundLocal;
+
+        if (kbIdHint) {
+            const cleanId = String(kbIdHint).replace(/^kb-/, '');
+            try {
+                const raw = await kb.get(cleanId);
+                if (raw && managedWithThumb(raw)) {
+                    const built = buildFromDetail(raw);
+                    if (built.share?.isPublic && built.share?.token === token) {
+                        return built;
+                    }
+                }
+            } catch {
+                // ignorieren
+            }
+        }
+        return null;
+    }, [photos]);
 
     const writeHideMarker = useCallback(async ({ ids = [], before = null }) => {
         const userId = me?.id || me?.email || 'global';
@@ -429,8 +606,6 @@ export default function useLibrary() {
 
         // 1. Server-seitig als gelöscht markieren + physisch löschen
         await pool([...kbIdSet], 4, async id => {
-            // a) Eintrag in PostgreSQL sofort als Tombstone (deleted: true, kind: 'hide', thumb: '') überschreiben,
-            //    falls DELETE /kb/:id vom Server ignoriert wird oder fehlschlägt
             try {
                 await kb.save({
                     id,
@@ -451,7 +626,6 @@ export default function useLibrary() {
                 // ignorieren, falls Update nicht unterstützt
             }
 
-            // b) Echtes DELETE /kb/:id versuchen
             if (deleteFn) {
                 try {
                     await deleteFn(id);
@@ -509,9 +683,13 @@ export default function useLibrary() {
         backgroundDone,
         error,
         usedBytes,
+        storageStats,
         addPhotos,
         toggleFavorite,
         updateEntry,
+        updateShareConfig,
+        revokeShareConfig,
+        resolveSharedPhoto,
         remove,
         hide,
         resetAll,
