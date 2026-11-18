@@ -836,14 +836,10 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
     }
 }
 
-            // Wenn der bisherige Titel nur eine Kameranummer wie "1000012194" ist, durch erkannten Produkttitel ersetzen
-            if (r.suggestedTitle && /^(\d{5,}|(img|dsc|pxl|screenshot)[\s_-]*\d+)$/i.test(String(item.title || '').trim())) {
-                patch.title = r.suggestedTitle;
-            }
-            updatePhoto(item.id, patch);
-            toast.success(`KI-Analyse aktualisiert (${r.category})`);
-        } catch (e) {
-            toast.error('KI-Analyse fehlgeschlagen', { description: e?.message });
+        } catch {
+            toast.error('Bildanalyse konnte nicht abgeschlossen werden', { description:
+                'Bitte Verbindung und Analyseanbindung prüfen. Es wird keine Ersatzbeschreibung erzeugt.',
+        });
         } finally {
             setAnalyzing(false);
         }
