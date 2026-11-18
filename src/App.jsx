@@ -725,24 +725,117 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
     }
 
        async function analyzePhoto(item) {
-        setAnalyzing(true);
-        try {
-            const r = await analyzeImage(item.src || item.thumb, {
-                filename: item.filename || item.title,
-                title: item.title,
-                location: item.place,
-                exif: item.meta || {},
+    if (analyzing || !item) return;
+
+    if (item.kind === 'video') {
+        toast.info('Keine Videoanalyse verfügbar', {
+            description:
+                'Die Bildanalyse wird nicht als Analyse des gesamten Videos ausgeführt.',
+        });
+        return;
+    }
+
+    const image = item.s3Url || item.src || item.thumb;
+
+    if (!image) {
+        toast.warning('Kein analysierbares Bild verfügbar', {
+            description: 'Die vorhandenen Angaben bleiben unverändert.',
+        });
+        return;
+    }
+
+    setAnalyzing(true);
+
+    try {
+        const result = await analyzeImage(image, {
+            ...item,
+            filename: item.filename || '',
+            caption: item.aiCaption || '',
+            tags: Array.isArray(item.aiTags) ? item.aiTags : [],
+            text: item.aiText || '',
+            exif: item.meta || {},
+
+            // Keine automatische Ortsübernahme in Alt-Texte.
+            location: '',
+            hideGps: item.share?.hideGps !== false,
+        });
+
+        // Kein Ersatz vorhandener Daten durch einen Fallback.
+        // Insbesondere kein neuer Erfolgszeitstempel.
+        if (
+            result.analysisSource !== 'vision' ||
+            result.analysisStatus !== 'suggested'
+        ) {
+            toast.warning('Keine neue Bildanalyse verfügbar', {
+                description:
+                    'Titel, Kategorie, Beschreibung und Alt-Text wurden nicht verändert.',
             });
-            const patch = {
-                category: r.category,
-                aiTags: r.tags,
-                aiCaption: r.caption,
-                altText: r.altText,
-                altContext: r.altContext || 'standard',
-                isDecorative: Boolean(r.isDecorative),
-                aiText: r.text,
-                aiAnalyzedAt: new Date().toISOString(),
-            };
+            return;
+        }
+
+        const hasText = value =>
+            typeof value === 'string' && value.trim().length > 0;
+
+        const patch = {
+            analysisSource: 'vision',
+            analysisStatus: 'suggested',
+            analysisError: '',
+            needsReview: true,
+            reviewHint: result.reviewHint,
+            aiAnalyzedAt: new Date().toISOString(),
+
+            // Vorschläge separat speichern, nicht stillschweigend übernehmen.
+            suggestedTitle: result.suggestedTitle || '',
+            suggestedCategory: result.suggestedCategory || 'Sonstiges',
+            suggestedCaption: result.suggestedCaption || '',
+            suggestedAltText: result.suggestedAltText || '',
+            suggestedTags: result.suggestedTags || [],
+            suggestedText: result.suggestedText || '',
+        };
+
+        // Nur bisher leere Beschreibungsfelder ergänzen.
+        // Auch diese Ergänzungen bleiben ausdrücklich ungeprüft.
+        if (!hasText(item.aiCaption) && hasText(result.caption)) {
+            patch.aiCaption = result.caption;
+        }
+
+        if (
+            !hasText(item.altText) &&
+            !result.isDecorative &&
+            hasText(result.altText)
+        ) {
+            patch.altText = result.altText;
+            patch.altTextSource = 'vision';
+        }
+
+        if (!hasText(item.aiText) && hasText(result.text)) {
+            patch.aiText = result.text;
+        }
+
+        if (
+            (!Array.isArray(item.aiTags) || item.aiTags.length === 0) &&
+            result.tags.length > 0
+        ) {
+            patch.aiTags = result.tags;
+        }
+
+        // Titel, Kategorie und Dekorativ-Auswahl bleiben unverändert.
+        updatePhoto(item.id, patch);
+
+        toast.info('KI-Vorschläge erstellt – inhaltlich ungeprüft', {
+            description:
+                'Bestehende Angaben bleiben erhalten. Leere Beschreibungsfelder wurden gegebenenfalls ergänzt.',
+        });
+    } catch {
+        toast.error('Bildanalyse konnte nicht abgeschlossen werden', {
+            description:
+                'Bitte Verbindung und Analyseanbindung prüfen. Es wird keine Ersatzbeschreibung erzeugt.',
+        });
+    } finally {
+        setAnalyzing(false);
+    }
+}
+
             // Wenn der bisherige Titel nur eine Kameranummer wie "1000012194" ist, durch erkannten Produkttitel ersetzen
             if (r.suggestedTitle && /^(\d{5,}|(img|dsc|pxl|screenshot)[\s_-]*\d+)$/i.test(String(item.title || '').trim())) {
                 patch.title = r.suggestedTitle;
