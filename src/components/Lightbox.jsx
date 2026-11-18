@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
-import { Dialog, DialogContent, DialogTitle, DialogDescription, Button, cn } from '@shadcn/ui';
+import { Dialog, DialogContent, DialogTitle, DialogDescription, Button, Badge, cn } from '@shadcn/ui';
 import {
     ChevronLeft, ChevronRight, Star, Download, ExternalLink,
-    QrCode, FolderPlus, Sparkles, Trash2, Loader2
+    Share2, Link2, Users, FolderPlus, Sparkles, Trash2, Loader2, ShieldCheck
 } from 'lucide-react';
+import { toast } from 'sonner';
 import LightboxPanel from '@/components/LightboxPanel.jsx';
 import { downloadEntry } from '@/lib/download.js';
 import { dayLabel } from '@/lib/date.js';
+import { buildPublicShareUrl } from '@/hooks/useLibrary.js';
 
 function openInNewTab(url) {
     if (!url) return;
@@ -41,6 +43,7 @@ export default function Lightbox({
     analyzing,
     onAddToAlbum,
     onShare,
+    readOnly = false,
 }) {
     const i = Math.min(Math.max(index, 0), items.length - 1);
     const item = items[i];
@@ -58,7 +61,25 @@ export default function Lightbox({
 
     if (!item) return null;
 
-    const displaySrc = item.src || item.thumb || null;
+    const displaySrc = item.s3Url || item.src || item.thumb || null;
+    const shareCfg = item.share || {};
+    const isPublicShared = Boolean(shareCfg.isPublic && shareCfg.token);
+    const sharedUsersCount = Array.isArray(shareCfg.sharedWith) ? shareCfg.sharedWith.length : 0;
+    const isAnyShared = isPublicShared || sharedUsersCount > 0;
+    const allowDownload = !readOnly || shareCfg.allowDownload !== false;
+    const hideGpsInGuest = readOnly && shareCfg.hideGps !== false;
+    const visiblePlace = hideGpsInGuest ? '' : item.place;
+
+    const handleQuickCopyLink = async () => {
+        const url = buildPublicShareUrl(item, shareCfg);
+        if (!url) return;
+        try {
+            await navigator.clipboard.writeText(url);
+            toast.success('Öffentlicher Share-Link in die Zwischenablage kopiert');
+        } catch {
+            toast.error('Link konnte nicht automatisch kopiert werden');
+        }
+    };
 
     const action = (label, Icon, onClick, opts = {}) => (
         <Button
@@ -106,20 +127,45 @@ export default function Lightbox({
                         )}
                     </div>
                     <div className="flex flex-col min-h-0 bg-background border-t md:border-t-0 md:border-l border-border">
-                        <div className="px-5 pt-5 pb-3 pr-12 space-y-1">
+                        <div className="px-5 pt-5 pb-3 pr-12 space-y-1.5">
                             <DialogTitle className="text-base font-bold leading-snug break-words">{item.title}</DialogTitle>
                             <DialogDescription className="text-xs">
-                                {dayLabel(item.dateIso)}{item.place ? ` · ${item.place}` : ''}{item.uploadedBy ? ` · von ${item.uploadedBy}` : ''}
+                                {dayLabel(item.dateIso)}{visiblePlace ? ` · ${visiblePlace}` : ''}{item.uploadedBy ? ` · von ${item.uploadedBy}` : ''}
                             </DialogDescription>
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                {isPublicShared && (
+                                    <Badge
+                                        variant="secondary"
+                                        className="text-[11px] gap-1 cursor-pointer bg-primary/15 text-primary hover:bg-primary/25"
+                                        onClick={handleQuickCopyLink}
+                                        title="Klicken, um öffentlichen Link zu kopieren"
+                                    >
+                                        <Link2 className="w-3 h-3" />
+                                        Öffentlicher Link aktiv
+                                    </Badge>
+                                )}
+                                {sharedUsersCount > 0 && (
+                                    <Badge variant="outline" className="text-[11px] gap-1">
+                                        <Users className="w-3 h-3" />
+                                        Geteilt ({sharedUsersCount})
+                                    </Badge>
+                                )}
+                                {item.storageProvider === 'r2-class-b' && (
+                                    <Badge variant="outline" className="text-[11px] gap-1 border-primary/40 text-primary">
+                                        <ShieldCheck className="w-3 h-3" />
+                                        R2 Class B
+                                    </Badge>
+                                )}
+                            </div>
                         </div>
                         <div className="flex flex-wrap gap-0.5 px-3 pb-2 border-b border-border">
-                            {action(
+                            {!readOnly && onToggleFav && action(
                                 item.favorite ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen',
                                 Star,
                                 () => onToggleFav(item.id),
                                 { pressed: item.favorite, className: item.favorite ? 'fill-current text-primary' : '' }
                             )}
-                            {action('Herunterladen', Download, () => downloadEntry({ ...item, src: displaySrc }), {
+                            {allowDownload && action('Herunterladen', Download, () => downloadEntry({ ...item, src: displaySrc }), {
                                 disabled: !displaySrc,
                                 title: 'Bild herunterladen',
                             })}
@@ -129,15 +175,24 @@ export default function Lightbox({
                                 () => openInNewTab(displaySrc),
                                 { title: 'Vollbild in neuem Tab öffnen' }
                             )}
-                            {action('Per QR-Code teilen', QrCode, () => onShare(item))}
-                            {action('Zu Album hinzufügen', FolderPlus, () => onAddToAlbum(item))}
-                            {displaySrc && action(
+                            {!readOnly && onShare && action(
+                                'Teilen & Freigabe-Einstellungen (Link, Fotissimo-Nutzer:innen, QR)',
+                                Share2,
+                                () => onShare(item),
+                                {
+                                    pressed: isAnyShared,
+                                    className: isAnyShared ? 'text-primary' : '',
+                                    title: 'Bild per Link oder mit Fotissimo-Nutzer:innen teilen',
+                                }
+                            )}
+                            {!readOnly && onAddToAlbum && action('Zu Album hinzufügen', FolderPlus, () => onAddToAlbum(item))}
+                            {!readOnly && displaySrc && onAnalyze && action(
                                 'KI-Analyse wiederholen',
                                 analyzing ? Loader2 : Sparkles,
                                 () => onAnalyze(item),
                                 { disabled: analyzing, className: analyzing ? 'animate-spin' : '' }
                             )}
-                            {handleRemove && action(
+                            {!readOnly && handleRemove && action(
                                 'Endgültig löschen',
                                 Trash2,
                                 () => handleRemove(item),
@@ -145,7 +200,10 @@ export default function Lightbox({
                             )}
                         </div>
                         <div className="flex-1 min-h-0 overflow-y-auto p-5">
-                            <LightboxPanel item={item} onUpdate={patch => onUpdate(item.id, patch)} />
+                            <LightboxPanel
+                                item={hideGpsInGuest ? { ...item, place: '', meta: { ...(item.meta || {}), latitude: null, longitude: null, gps: null } } : item}
+                                onUpdate={readOnly ? undefined : (patch => onUpdate && onUpdate(item.id, patch))}
+                            />
                         </div>
                     </div>
                 </div>
