@@ -386,26 +386,37 @@ function PublicShareGuestView({ shareParams, org, dark, setDark, onGoToLogin }) 
             const snapshot = decodeShareSnapshot(payload);
 
             try {
-                if (kbId) {
+                               if (kbId && token) {
                     const cleanId = String(kbId).replace(/^kb-/, '');
-                    const raw = await kb.get(cleanId).catch(() => null);
-                    if (raw) {
-                        const built = buildFromDetail(raw);
-                        if (built?.share?.isPublic && built?.share?.token === token) {
-                            if (alive) {
-                                setSharedItem(built);
-                                setLoading(false);
-                            }
-                            return;
-                        } else if (built && !built.share?.isPublic) {
-                            if (alive) {
-                                setErrorMsg('Diese Freigabe wurde vom Eigentümer beendet oder widerrufen.');
+                    const apiBase = window.location.hostname.endsWith('compl1zen.de')
+                        ? 'https://api.fotissimo.compl1zen.de'
+                        : '';
+                    const res = await fetch(
+                        `${apiBase}/public/kb/${encodeURIComponent(cleanId)}?token=${encodeURIComponent(token)}`,
+                        { credentials: 'omit', cache: 'no-store' }
+                    ).catch(() => null);
+
+                    if (res && res.ok) {
+                        const data = await res.json().catch(() => null);
+                        if (data?.ok && data?.item) {
+                            const built = buildFromDetail(data.item);
+                            if (alive && built) {
+                                setSharedItem({
+                                    ...built,
+                                    share: {
+                                        ...(built.share || {}),
+                                        isPublic: true,
+                                        allowDownload: data.item.metadata?.share?.allowDownload !== false,
+                                        hideGps: data.item.metadata?.share?.hideGps !== false,
+                                    },
+                                });
                                 setLoading(false);
                             }
                             return;
                         }
                     }
                 }
+
 
                 // Fallback auf signiertes Share-Snapshot-Ticket im Link (falls Gast keine Session-Cookies besitzt)
                 if (snapshot && snapshot.token === token && (snapshot.src || snapshot.s3Url)) {
