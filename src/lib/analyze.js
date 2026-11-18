@@ -12,20 +12,162 @@ const DAM_CATEGORIES = [
     'Sonstiges',
 ];
 
-const PROMPT = `Analysiere dieses Bild für ein professionelles Digital Asset Management (DAM).
+export const ALT_TEXT_CONTEXTS = [
+    { id: 'standard', label: 'Standard (Website / CMS)', hint: 'Sachliche, knappe Bildbeschreibung für Screenreader (WCAG 1.1.1)' },
+    { id: 'editorial', label: 'Redaktionell & Presse', hint: 'Fokus auf Anlass, Handlung und Ort des Geschehens' },
+    { id: 'product', label: 'Produkt & Detail', hint: 'Fokus auf Objekt, Beschaffenheit und sichtbare Merkmale' },
+    { id: 'portrait', label: 'Porträt & Team', hint: 'Fokus auf Wirkung, Rolle/Situation ohne ungesicherte Klarnamen' },
+    { id: 'decorative', label: 'Dekoratives Bild (alt="")', hint: 'Wird von Screenreadern übersprungen (reines Schmuckelement)' },
+];
+
+const PROMPT = `Analysiere dieses Bild für ein professionelles Digital Asset Management (DAM) und für Barrierefreiheit nach WCAG 2.2 / BITV 2.0.
 Antworte ausschließlich mit validem JSON in exakt dieser Struktur:
 {
   "category": "",
   "caption": "",
+  "altText": "",
+  "isDecorative": false,
   "tags": [],
   "text": ""
 }
 Regeln:
 - category: genau EINE passende Kategorie aus: ${DAM_CATEGORIES.join(', ')}.
-- caption: ein präziser, sachlicher deutscher Beschreibungssatz für das Bild (auch als Alt-Text geeignet).
+- caption: ein präziser, sachlicher deutscher Beschreibungssatz für das Archiv / die Bildunterschrift.
+- altText: ein barrierefreier Alternativtext für Screenreader nach WCAG 2.2 (max. 140 Zeichen, direkt das Motiv und die Handlung beschreiben, KEINE Einleitung wie "Bild von", "Foto von" oder "Grafik zeigt", keine Kameradaten). Falls wichtiger Text im Bild steht, muss er im altText vorkommen.
+- isDecorative: true NUR bei reinen Schmuckgrafiken, abstrakten Hintergründen oder Mustern ohne Informationsgehalt, sonst false.
 - tags: 6 bis 12 kurze deutsche Schlagwörter (Kategorie, Motiv, Ortstyp, Objekte, Lichtstimmung, dominante Farben, Perspektive).
 - text: im Bild lesbarer Text (z. B. auf Folien, Schildern, Bannern) wörtlich, sonst "".
 Benenne niemals reale Personen mit Namen. Erfinde keine Fakten.`;
+
+/**
+ * Bereinigt einen Alt-Text nach WCAG-/BITV-Best-Practices (entfernt redundante Präfixe wie "Bild von").
+ */
+export function sanitizeAltText(raw = '') {
+    let cleaned = String(raw || '')
+        .replace(/\s+/g, ' ')
+        .replace(/^(ein\s+|eine\s+)?(bild|foto|fotografie|aufnahme|grafik|abbildung|ansicht|darstellung)\s+(von|eines|einer|mit|zeigt)\s+/i, '')
+        .replace(/^(dieses\s+|das\s+)?(bild|foto)\s+zeigt\s+/i, '')
+        .trim();
+
+    if (!cleaned) return '';
+    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+    if (!/[.!?]$/.test(cleaned)) {
+        cleaned += '.';
+    }
+    return cleaned;
+}
+
+/**
+ * Erzeugt oder adaptiert einen barrierefreien Alt-Text passend zum gewählten Einsatzkontext.
+ */
+export function buildContextualAltText(meta = {}, contextId = 'standard') {
+    if (contextId === 'decorative' || meta.isDecorative) {
+        return '';
+    }
+
+    const category = meta.category || 'Event & Konferenz';
+    const eventName = String(meta.event || '').trim();
+    const location = String(meta.location || meta.exif?.location || '').trim();
+    const ocrText = String(meta.ocrText || meta.text || '').trim();
+    const rawTitle = String(meta.title || meta.filename || '')
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+    const hasMeaningfulTitle = rawTitle && !/^(img|dsc|pxl|vid|whatsapp|photo|image|screenshot|sam|202\d)[\s_-]*\d+$/i.test(rawTitle);
+
+    const baseAlt = sanitizeAltText(meta.altText || meta.caption || '');
+    // Entferne technische Kameraklammern aus Caption-Fallbacks, da sie im Alt-Text stören
+    const cleanBase = baseAlt.replace(/\s*\(aufgenommen mit[^)]+\)\.?\s*$/i, '').trim();
+
+    if (contextId === 'editorial') {
+        const parts = [];
+        if (hasMeaningfulTitle) parts.push(rawTitle);
+        else if (cleanBase) parts.push(cleanBase.replace(/\.$/, ''));
+        else parts.push(`${category}-Szene`);
+
+        if (eventName && !parts.join(' ').toLowerCase().includes(eventName.toLowerCase())) {
+            parts.push(`beim Anlass „${eventName}“`);
+        }
+        if (location && !parts.join(' ').toLowerCase().includes(location.toLowerCase())) {
+            parts.push(`in ${location}`);
+        }
+        return sanitizeAltText(parts.join(' '));
+    }
+
+    if (contextId === 'product') {
+        const subject = hasMeaningfulTitle ? rawTitle : 'Objekt- und Detailansicht';
+        const tags = Array.isArray(meta.tags) ? meta.tags.slice(0, 3).join(', ') : '';
+        return sanitizeAltText(tags ? `${subject} – sichtbare Merkmale: ${tags}` : subject);
+    }
+
+    if (contextId === 'portrait') {
+        const subject = hasMeaningfulTitle ? `Porträtaufnahme: ${rawTitle}` : 'Porträt- und Personenaufnahme';
+        const contextSuffix = eventName ? ` im Rahmen von „${eventName}“` : location ? ` in ${location}` : '';
+        return sanitizeAltText(`${subject}${contextSuffix}`);
+    }
+
+    // Standard (Website / CMS)
+    if (cleanBase) {
+        if (ocrText && ocrText.length <= 60 && !cleanBase.toLowerCase().includes(ocrText.toLowerCase())) {
+            return sanitizeAltText(`${cleanBase.replace(/\.$/, '')} (Text im Bild: „${ocrText}“)`);
+        }
+        return sanitizeAltText(cleanBase);
+    }
+
+    const fallbackParts = [];
+    if (hasMeaningfulTitle) fallbackParts.push(rawTitle);
+    else fallbackParts.push(`${category}`);
+    if (eventName) fallbackParts.push(`bei „${eventName}“`);
+    if (location) fallbackParts.push(`in ${location}`);
+    return sanitizeAltText(fallbackParts.join(' '));
+}
+
+/**
+ * Prüft einen Alt-Text nach WCAG 2.2 / BITV 2.0 Kriterien für die Anzeige im UI.
+ */
+export function evaluateAltTextQuality(altText = '', isDecorative = false) {
+    if (isDecorative) {
+        return {
+            status: 'ok',
+            badge: 'WCAG Dekorativ (alt="")',
+            hint: 'Dekoratives Element: Screenreader überspringen dieses Bild korrekt.',
+        };
+    }
+    const text = String(altText || '').trim();
+    if (!text) {
+        return {
+            status: 'missing',
+            badge: 'Alt-Text fehlt',
+            hint: 'Für informative Bilder ist ein Alternativtext nach WCAG 1.1.1 / BITV 2.0 erforderlich.',
+        };
+    }
+    if (/^(bild|foto|grafik|aufnahme)\s+(von|zeigt)/i.test(text)) {
+        return {
+            status: 'warn',
+            badge: 'Präfix vermeiden',
+            hint: 'Tipp: „Bild von…“ weglassen – Screenreader kündigen Grafiken bereits selbst an.',
+        };
+    }
+    if (/\.(jpg|jpeg|png|webp|gif|heic)$/i.test(text) || /^(img|dsc|pxl)[_-]?\d+/i.test(text)) {
+        return {
+            status: 'warn',
+            badge: 'Dateiname erkannt',
+            hint: 'Ein Dateiname ist kein barrierefreier Alternativtext.',
+        };
+    }
+    if (text.length > 150) {
+        return {
+            status: 'warn',
+            badge: `Lang (${text.length} Zeichen)`,
+            hint: 'Empfehlung für Screenreader: möglichst prägnant unter 140–150 Zeichen bleiben.',
+        };
+    }
+    return {
+        status: 'ok',
+        badge: `WCAG-konform (${text.length} Zeichen)`,
+        hint: 'Prägnant, ohne redundante Floskeln und direkt für CMS oder HTML-Export nutzbar.',
+    };
+}
 
 /**
  * Löst GPS-Koordinaten (lat, lng) datenschutzfreundlich in einen lesbaren Ortsnamen auf.
@@ -108,8 +250,8 @@ async function inspectVisualCharacteristics(imageDataUrl) {
 }
 
 /**
- * Erzeugt eine reichhaltige DAM-Klassifizierung aus Bildmerkmalen, EXIF-, Orts- und Dateidaten,
- * falls der externe KI-Vision-Dienst nicht erreichbar ist.
+ * Erzeugt eine reichhaltige DAM-Klassifizierung inkl. barrierefreiem Alt-Text (WCAG 2.2)
+ * aus Bildmerkmalen, EXIF-, Orts- und Dateidaten, falls der externe KI-Vision-Dienst nicht erreichbar ist.
  */
 async function buildSmartDamFallback(image, meta = {}) {
     const visual = await inspectVisualCharacteristics(image);
@@ -167,8 +309,8 @@ async function buildSmartDamFallback(image, meta = {}) {
     if (exif.iso && Number(exif.iso) >= 800) tagSet.add('Available Light');
     if (exif.aperture && parseFloat(String(exif.aperture).replace(/[^\d.]/g, '')) <= 2.8) tagSet.add('Freistellung / Bokeh');
 
-    // Sprechende Wörter aus Dateinamen ergänzen (ohne generische Kamera-Nummern wie IMG_1234 oder DSC001)
-    if (filename && !/^(img|dsc|pxl|vid|whatsapp|photo|image|screenshot|sam|202\d)[\s_-]*\d+$/i.test(filename)) {
+    const hasReadableFilename = filename && !/^(img|dsc|pxl|vid|whatsapp|photo|image|screenshot|sam|202\d)[\s_-]*\d+$/i.test(filename);
+    if (hasReadableFilename) {
         filename
             .split(/\s+/)
             .map(w => w.trim())
@@ -179,7 +321,7 @@ async function buildSmartDamFallback(image, meta = {}) {
 
     const tags = Array.from(tagSet).filter(Boolean).slice(0, 12);
 
-    // Beschreibungsvorschlag (Caption) formulieren
+    // 1. Archiv-Caption (inkl. Kameradetails für das DAM)
     const captionParts = [];
     captionParts.push(`${category}-Aufnahme im ${visual.orientation || 'Querformat'}`);
     if (eventName) captionParts.push(`beim Anlass „${eventName}“`);
@@ -190,9 +332,34 @@ async function buildSmartDamFallback(image, meta = {}) {
     }
     const caption = `${captionParts.join(' ')}.`;
 
+    // 2. Barrierefreier Alt-Text nach WCAG 2.2 / BITV 2.0 (ohne Kamera-Metadaten, direktes Motiv)
+    const altParts = [];
+    if (hasReadableFilename) {
+        altParts.push(filename.charAt(0).toUpperCase() + filename.slice(1));
+    } else {
+        const categorySubjectMap = {
+            'Event & Konferenz': 'Veranstaltungsszene',
+            'Porträt & Menschen': 'Porträtaufnahme',
+            'Team & Kultur': 'Team- und Gruppenszene',
+            'Architektur & Raum': 'Innenraum- oder Architekturansicht',
+            'Natur & Landschaft': 'Landschafts- und Naturmotiv',
+            'Produkt & Detail': 'Detail- und Objektansicht',
+            'Präsentation & Folie': 'Präsentationsfolie oder Bühnenprojektion',
+            'Dokument & Screenshot': 'Bildschirmdarstellung oder Dokumentansicht',
+            'Sonstiges': 'Fotografisches Motiv',
+        };
+        altParts.push(categorySubjectMap[category] || 'Fotografisches Motiv');
+    }
+    if (eventName) altParts.push(`bei „${eventName}“`);
+    if (location) altParts.push(`in ${location}`);
+    const altText = sanitizeAltText(altParts.join(' '));
+
     return {
         category,
         caption,
+        altText,
+        isDecorative: false,
+        altContext: 'standard',
         tags,
         text: '',
     };
@@ -214,13 +381,19 @@ export async function analyzeImage(image, meta = {}) {
                     rawTags.unshift(category);
                 }
                 const caption = String(data.caption || '').trim();
+                const isDecorative = Boolean(data.isDecorative);
                 const text = String(data.text || '').trim();
+                const rawAlt = String(data.altText || caption || '').trim();
+                const altText = isDecorative ? '' : sanitizeAltText(rawAlt);
 
-                if (caption || rawTags.length > 0) {
+                if (caption || altText || rawTags.length > 0) {
                     return {
                         category,
                         tags: rawTags.slice(0, 12),
-                        caption,
+                        caption: caption || altText,
+                        altText,
+                        isDecorative,
+                        altContext: isDecorative ? 'decorative' : 'standard',
                         text,
                     };
                 }
@@ -230,6 +403,6 @@ export async function analyzeImage(image, meta = {}) {
         console.info('[Fotissimo DAM] Vision-KI nicht direkt erreichbar, nutze intelligente lokale DAM-Analyse:', err?.message);
     }
 
-    // 2. Garantierter DAM-Fallback (visuelle Bildanalyse + EXIF + GEO + Kontext)
+    // 2. Garantierter DAM-Fallback (visuelle Bildanalyse + EXIF + GEO + WCAG Alt-Text)
     return buildSmartDamFallback(image, meta);
 }
