@@ -124,6 +124,26 @@ export function normalizeShareConfig(rawShare, fallbackOwner = '') {
     };
 }
 
+function buildFallbackAltFromMetadata(md = {}, title = '') {
+    if (md.isDecorative) return '';
+    const explicit = String(md.altText || md.aiAltText || '').trim();
+    if (explicit) return explicit;
+
+    const rawCaption = String(md.aiCaption || md.notes || md.description || '')
+        .replace(/\s*\(aufgenommen mit[^)]+\)\.?\s*$/i, '')
+        .trim();
+    if (rawCaption) return rawCaption.endsWith('.') ? rawCaption : `${rawCaption}.`;
+
+    const cleanTitle = String(title || '')
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+    const isCameraNumber = /^(img|dsc|pxl|vid|whatsapp|photo|image|screenshot|sam|202\d)[\s_-]*\d+$/i.test(cleanTitle);
+    const subject = cleanTitle && !isCameraNumber ? cleanTitle : (Array.isArray(md.tags) && md.tags[0]) || 'Fotografische Aufnahme';
+    const place = String(md.place || '').trim();
+    return place ? `${subject} in ${place}.` : `${subject}.`;
+}
+
 export function buildFromDetail(d) {
     const md = d?.metadata || {};
     const fm = md.fileMeta || {};
@@ -133,12 +153,16 @@ export function buildFromDetail(d) {
     const fileSize = Number(fm.fileSize ?? d?.size ?? d?.size_bytes ?? md.size ?? 0) || 0;
     const s3Key = d?.s3_key || d?.s3Key || md?.s3Key || md?.r2Key || null;
     const share = normalizeShareConfig(md.share, md.uploadedBy || '');
+    const title = md.title || d.title || d.name || 'Unbenannt';
+    const isDecorative = Boolean(md.isDecorative);
+    const altText = isDecorative ? '' : buildFallbackAltFromMetadata(md, title);
+    const altContext = md.altContext || (isDecorative ? 'decorative' : 'standard');
 
     return {
         id: `kb-${String(d.id).replace(/^kb-/, '')}`,
         kbId: String(d.id).replace(/^kb-/, ''),
         kind: md.kind === 'video' || (d.mime_type || d.mimeType || '').startsWith('video/') ? 'video' : 'photo',
-        title: md.title || d.title || d.name || 'Unbenannt',
+        title,
         dateIso: fm.dateTaken || md.dateIso || createdAt,
         ratio: fm.width && fm.height ? fm.width / fm.height : (md.ratio || 1),
         place: md.place || '',
@@ -146,6 +170,9 @@ export function buildFromDetail(d) {
         tags: Array.isArray(md.tags) ? md.tags : [],
         albumIds: Array.isArray(md.albumIds) ? md.albumIds : [],
         notes: md.notes || md.description || '',
+        altText,
+        isDecorative,
+        altContext,
         rating: Number(md.rating || 0) || 0,
         favorite: Boolean(md.favorite),
         src: bestSrc,
@@ -166,6 +193,7 @@ export function buildFromDetail(d) {
         createdAt,
         aiTags: Array.isArray(md.aiTags) ? md.aiTags : [],
         aiCaption: md.aiCaption || '',
+        aiAltText: md.aiAltText || altText,
         aiText: md.aiText || '',
         share,
         meta: {
@@ -184,6 +212,7 @@ export function compactOverlay(overlay, removedKbIds, budget = 60000) {
         const next = { ...v };
         if (next.aiText) next.aiText = next.aiText.slice(0, 400);
         if (next.aiCaption) next.aiCaption = next.aiCaption.slice(0, 300);
+        if (next.altText) next.altText = next.altText.slice(0, 300);
         if (next.history) next.history = next.history.slice(-8);
         out[id] = next;
     }
@@ -426,6 +455,10 @@ export default function useLibrary() {
                 merged.uploadedBy || baseMeta.uploadedBy || me?.email || ''
             );
 
+            const isDecorative = merged.isDecorative !== undefined ? Boolean(merged.isDecorative) : Boolean(baseMeta.isDecorative);
+            const altText = isDecorative ? '' : (merged.altText ?? baseMeta.altText ?? '');
+            const altContext = merged.altContext || baseMeta.altContext || (isDecorative ? 'decorative' : 'standard');
+
             const nextMeta = {
                 ...baseMeta,
                 source: baseMeta.source || SOURCE,
@@ -435,10 +468,14 @@ export default function useLibrary() {
                 tags: Array.isArray(merged.tags) ? merged.tags : (baseMeta.tags || []),
                 albumIds: Array.isArray(merged.albumIds) ? merged.albumIds : (baseMeta.albumIds || []),
                 notes: merged.notes ?? baseMeta.notes ?? '',
+                altText,
+                isDecorative,
+                altContext,
                 rating: merged.rating ?? baseMeta.rating ?? 0,
                 favorite: merged.favorite !== undefined ? Boolean(merged.favorite) : Boolean(baseMeta.favorite),
                 aiTags: Array.isArray(merged.aiTags) ? merged.aiTags : (baseMeta.aiTags || []),
                 aiCaption: merged.aiCaption ?? baseMeta.aiCaption ?? '',
+                aiAltText: merged.aiAltText ?? baseMeta.aiAltText ?? altText,
                 aiText: merged.aiText ?? baseMeta.aiText ?? '',
                 history: Array.isArray(merged.history) ? merged.history.slice(-8) : (baseMeta.history || []),
                 fileMeta: { ...(baseMeta.fileMeta || {}), ...(merged.meta || {}) },
@@ -537,7 +574,7 @@ export default function useLibrary() {
     }, [updateEntry]);
 
     /**
-     * Löst einen öffentlichen Share-Link (?share=<token>&id=<kbId>) auf – auch wenn das Bild noch nicht im prio-Batch war
+     * Löst einen öffentlichen Share-Link (?share=<token>&id=<kbId>) auf – auch für Gäste ohne Anmeldung
      */
     const resolveSharedPhoto = useCallback(async (token, kbIdHint = null) => {
         if (!token) return null;
@@ -547,10 +584,12 @@ export default function useLibrary() {
         if (kbIdHint) {
             const cleanId = String(kbIdHint).replace(/^kb-/, '');
             try {
-                const raw = await kb.get(cleanId);
+                const raw = typeof kb.getPublic === 'function'
+                    ? await kb.getPublic(cleanId, token).catch(() => null)
+                    : await kb.get(cleanId).catch(() => null);
                 if (raw && managedWithThumb(raw)) {
                     const built = buildFromDetail(raw);
-                    if (built.share?.isPublic && built.share?.token === token) {
+                    if (built.share?.isPublic && (!built.share?.token || built.share.token === token)) {
                         return built;
                     }
                 }
