@@ -180,6 +180,21 @@ async function kbApi(path, options) {
   }
 }
 
+async function publicKbApi(id, token) {
+  const cleanId = String(id || "").replace(/^kb-/, "");
+  const cleanToken = String(token || "").trim();
+
+  if (!cleanId || !cleanToken) {
+    throw new Error("Freigabe-Link ist unvollständig.");
+  }
+
+  const params = new URLSearchParams({ token: cleanToken });
+  return await apiRequest(
+    `/public/kb/${encodeURIComponent(cleanId)}?${params.toString()}`,
+    { method: "GET" }
+  );
+}
+
 // Normalisiert Server-Rows (aus kb.js) und lokale Einträge auf ein einheitliches Format für useLibrary.js
 function normalizeKbRecord(raw) {
   if (!raw || typeof raw !== "object") return null;
