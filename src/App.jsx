@@ -724,12 +724,31 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
         lib.updateEntry(id, next);
     }
 
-    async function analyzePhoto(item) {
+       async function analyzePhoto(item) {
         setAnalyzing(true);
         try {
-            const r = await analyzeImage(item.thumb);
-            updatePhoto(item.id, { aiTags: r.tags, aiCaption: r.caption, aiText: r.text, aiAnalyzedAt: new Date().toISOString() });
-            toast.success('KI-Analyse aktualisiert');
+            const r = await analyzeImage(item.src || item.thumb, {
+                filename: item.filename || item.title,
+                title: item.title,
+                location: item.place,
+                exif: item.meta || {},
+            });
+            const patch = {
+                category: r.category,
+                aiTags: r.tags,
+                aiCaption: r.caption,
+                altText: r.altText,
+                altContext: r.altContext || 'standard',
+                isDecorative: Boolean(r.isDecorative),
+                aiText: r.text,
+                aiAnalyzedAt: new Date().toISOString(),
+            };
+            // Wenn der bisherige Titel nur eine Kameranummer wie "1000012194" ist, durch erkannten Produkttitel ersetzen
+            if (r.suggestedTitle && /^(\d{5,}|(img|dsc|pxl|screenshot)[\s_-]*\d+)$/i.test(String(item.title || '').trim())) {
+                patch.title = r.suggestedTitle;
+            }
+            updatePhoto(item.id, patch);
+            toast.success(`KI-Analyse aktualisiert (${r.category})`);
         } catch (e) {
             toast.error('KI-Analyse fehlgeschlagen', { description: e?.message });
         } finally {
