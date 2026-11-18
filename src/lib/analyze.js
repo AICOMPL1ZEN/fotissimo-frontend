@@ -1336,85 +1336,97 @@ async function buildSmartDamFallback(image, meta = {}) {
 
 ​
 
+/**
+ * Vision-Ergebnisse sind ungeprüfte Vorschläge.
+ * Vorhandene Beschreibungen und Kategorien bleiben erhalten.
+ *
+ * Wichtig: Der Aufrufer muss analysisStatus auswerten.
+ */
 export async function analyzeImage(image, meta = {}) {
+    const record = normalizeFotissimoMeta(meta);
+
+    if (typeof image !== 'string' || !image.trim()) {
+        return buildMetadataFallback(record, 'NO_IMAGE');
+    }
+
+    if (!ai || typeof ai.vision !== 'function') {
+        return buildMetadataFallback(record, 'VISION_UNAVAILABLE');
+    }
 
     try {
+        const response = await withTimeout(
+            () => ai.vision(image, PROMPT, { detail: 'high' }),
+            VISION_TIMEOUT_MS
+        );
 
-        if (ai && typeof ai.vision === 'function') {
+        const data = parseVisionResponse(response);
 
-            const res = await ai.vision(image, PROMPT, { detail: 'low' });
+        const decorative = isExplicitlyDecorative(record);
+        const existingAlt = sanitizeAltText(record.altText);
+        const existingCaption = singleLine(record.caption);
+        const existingTitle = readExistingTitle(record);
+        const existingText = readOcrText(record);
+        const existingTags = normalizeTags(record.tags);
 
-            const match = String(res?.content || '').match(/\\{\[\s\S]\*\}/);
+        const existingCategory = singleLine(record.category);
+        const hasExistingCategory =
+            DAM_CATEGORIES.includes(existingCategory);
 
-            if (match) {
+        const category = hasExistingCategory
+            ? existingCategory
+            : data.category;
 
-                const data = JSON.parse(match\[0]);
+        const suggestedAltText = data.altText || data.caption;
+        const suggestedCaption = data.caption || data.altText;
 
-                const category = DAM\_CATEGORIES.includes(String(data.category || '').trim())
+        return {
+            // Kompatible Felder für bestehende Aufrufer.
+            // Bestehende Inhalte werden bevorzugt.
+            category,
+            suggestedTitle: data.suggestedTitle,
+            caption: existingCaption || suggestedCaption,
+            altText: existingAlt || suggestedAltText,
+            isDecorative: decorative,
+            altContext: preferredContext(record, category, decorative),
+            tags: existingTags.length ? existingTags : data.tags,
+            text: existingText || data.text,
 
-                    ? String(data.category).trim()
+            // Neue Analyse separat dokumentieren.
+            suggestedCategory: data.category,
+            suggestedCaption,
+            suggestedAltText,
+            suggestedTags: data.tags,
+            suggestedText: data.text,
 
-                    : 'Sonstiges';
+            analysisSource: 'vision',
+            analysisStatus: 'suggested',
+            analysisError: '',
+            needsReview: true,
 
-                const rawTags = (Array.isArray(data.tags) ? data.tags : \[])
+            altTextSource: existingAlt ? 'existing' : 'vision',
+            preservedAltText: existingAlt,
+            preservedTitle: existingTitle,
 
-                    .map(t => String(t).trim())
+            // Dekorativ wird niemals automatisch aus dem Bild abgeleitet.
+            decorativeSuggestion: false,
 
-                    .filter(Boolean);
+            reviewHint:
+                'KI-Vorschläge sind inhaltlich ungeprüft. Bestehende Angaben wurden erhalten; Vorschläge am Bild und im Veröffentlichungskontext prüfen.',
+        };
+    } catch (error) {
+        const failureCode = error?.code === 'VISION_TIMEOUT'
+            ? 'VISION_TIMEOUT'
+            : 'VISION_FAILED';
 
-                if (category && !rawTags.includes(category)) {
+        console.info(
+            '[Fotissimo DAM] Keine verwertbare Vision-Analyse.',
+            failureCode
+        );
 
-                    rawTags.unshift(category);
-
-                }
-
-                const caption = String(data.caption || '').trim();
-
-                const suggestedTitle = String(data.suggestedTitle || '').trim();
-
-                const isDecorative = Boolean(data.isDecorative);
-
-                const text = String(data.text || '').trim();
-
-                const rawAlt = String(data.altText || caption || '').trim();
-
-                const altText = isDecorative ? '' : sanitizeAltText(rawAlt);
-
-​
-
-                if (caption || altText || rawTags.length > 0) {
-
-                    return {
-
-                        category,
-
-                        suggestedTitle,
-
-                        tags: rawTags.slice(0, 12),
-
-                        caption: caption || altText,
-
-                        altText,
-
-                        isDecorative,
-
-                        altContext: isDecorative ? 'decorative' : (category === 'Produkt & Detail' ? 'product' : 'standard'),
-
-                        text,
-
-                    };
-
-                }
-
-            }
-
-        }
-
-    } catch (err) {
-
-        console.info('\[Fotissimo DAM] Vision-KI nicht direkt erreichbar, nutze lokale Zonen- & OCR-Analyse:', err?.message);
-
+        return buildMetadataFallback(record, failureCode);
     }
+}
+
 
 ​
 
