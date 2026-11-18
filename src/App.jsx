@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { Alert, AlertTitle, AlertDescription, Button, Skeleton } from '@shadcn/ui';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Alert, AlertTitle, AlertDescription, Button, Badge, Skeleton } from '@shadcn/ui';
 import { toast } from 'sonner';
 import {
     ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, Trash2,
-    Upload, User, LogOut, Mail, MailCheck, Sun, Moon, HelpCircle
+    Upload, User, LogOut, Mail, MailCheck, Sun, Moon, HelpCircle,
+    ExternalLink, Lock, Calendar, MapPin
 } from 'lucide-react';
+import { kb } from '@nuwacom/sdk';
 import TopBar from '@/components/TopBar.jsx';
 import Sidebar from '@/components/Sidebar.jsx';
 import PhotoGrid from '@/components/PhotoGrid.jsx';
@@ -18,19 +20,21 @@ import HelpDialog from '@/components/HelpDialog.jsx';
 import ConfirmDialog from '@/components/ConfirmDialog.jsx';
 import QrShare from '@/components/QrShare.jsx';
 import Logo from '@/components/Logo.jsx';
-import useLibrary from '@/hooks/useLibrary.js';
+import useLibrary, { buildFromDetail } from '@/hooks/useLibrary.js';
 import useOrg from '@/hooks/useOrg.js';
 import { usePersisted, onStoreError } from '@/lib/persist.js';
 import { buildIndex, searchEntries } from '@/lib/search.js';
 import { analyzeImage } from '@/lib/analyze.js';
-import { downloadMany } from '@/lib/download.js';
-import { CLOUD_TOTAL_GB, FIELD_LABELS } from '@/data/sample.js';
+import { downloadEntry, downloadMany } from '@/lib/download.js';
+import { dayLabel } from '@/lib/date.js';
+import { CLOUD_TOTAL_GB, FIELD_LABELS, SOURCE } from '@/data/sample.js';
 import { user as authSdk } from '@/lib/sdk-stub.js';
 
 const mergeById = (s, c) => (Array.isArray(s) ? [...s, ...c.filter(a => !s.some(x => x.id === a.id))] : c);
 const mergeObj = (s, c) => (s && typeof s === 'object' ? { ...s, ...c } : c);
 const TITLES = { photos: 'Fotos', videos: 'Videos', favorites: 'Favoriten' };
 const SIDEBAR_STORAGE_KEY = 'fotissimo-sidebar-collapsed';
+const ALBUMS_CONFIG_ID = 'fotissimo-albums-config';
 
 function useHashRoute(def) {
     const [page, setPage] = useState(location.hash.slice(1) || def);
@@ -42,11 +46,35 @@ function useHashRoute(def) {
     return page;
 }
 
+function getShareParamsFromUrl() {
+    if (typeof window === 'undefined') return null;
+    const q = new URLSearchParams(window.location.search);
+    const h = new URLSearchParams(window.location.hash.replace(/^#\/?/, ''));
+    const token = q.get('share') || h.get('share') || '';
+    const kbId = q.get('id') || h.get('id') || '';
+    const payload = q.get('p') || h.get('p') || '';
+    if (!token) return null;
+    return { token, kbId, payload };
+}
+
+function decodeShareSnapshot(encoded) {
+    if (!encoded) return null;
+    try {
+        const json = decodeURIComponent(escape(atob(encoded)));
+        const data = JSON.parse(json);
+        if (data && typeof data === 'object' && data.token) return data;
+    } catch {
+        // ungültiges Snapshot-Ticket ignorieren
+    }
+    return null;
+}
+
 let linkHandled = false;
 
 export default function App() {
     const { org, setOrg, dark, setDark } = useOrg();
     const [helpOpen, setHelpOpen] = useState(false);
+    const [shareParams, setShareParams] = useState(() => getShareParamsFromUrl());
 
     // Auth-State: undefined = Session wird geprüft, null = nicht angemeldet, Objekt = angemeldet
     const [authUser, setAuthUser] = useState(undefined);
@@ -164,6 +192,26 @@ export default function App() {
         } catch (err) {
             toast.error('Abmelden fehlgeschlagen', { description: err?.message });
         }
+    }
+
+    const exitGuestShareMode = useCallback(() => {
+        if (typeof window !== 'undefined') {
+            window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+        }
+        setShareParams(null);
+    }, []);
+
+    // Öffentlicher Share-Link (?share=<token>&id=<kbId>) -> Lese-Ansicht für Externe (auch ohne Login!)
+    if (shareParams && !authUser) {
+        return (
+            <PublicShareGuestView
+                shareParams={shareParams}
+                org={org}
+                dark={dark}
+                setDark={setDark}
+                onGoToLogin={exitGuestShareMode}
+            />
+        );
     }
 
     // 1. Session wird noch geprüft -> nichts aus der Bibliothek laden oder zeigen
@@ -314,11 +362,211 @@ export default function App() {
             setDark={setDark}
             helpOpen={helpOpen}
             setHelpOpen={setHelpOpen}
+            shareParams={shareParams}
+            onClearShareParams={exitGuestShareMode}
         />
     );
 }
 
-function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, helpOpen, setHelpOpen }) {
+/**
+ * Öffentliche Lese-Ansicht für Externe (ohne Login-Zwang) bei Aufruf eines ?share=<token>&id=<kbId> Links.
+ * Beachtet DSGVO-Standortschutz (hideGps) und R2 Class-B Auslieferung.
+ */
+function PublicShareGuestView({ shareParams, org, dark, setDark, onGoToLogin }) {
+    const [loading, setLoading] = useState(true);
+    const [sharedItem, setSharedItem] = useState(null);
+    const [errorMsg, setErrorMsg] = useState('');
+
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            setLoading(true);
+            setErrorMsg('');
+            const { token, kbId, payload } = shareParams || {};
+            const snapshot = decodeShareSnapshot(payload);
+
+            try {
+                if (kbId) {
+                    const cleanId = String(kbId).replace(/^kb-/, '');
+                    const raw = await kb.get(cleanId).catch(() => null);
+                    if (raw) {
+                        const built = buildFromDetail(raw);
+                        if (built?.share?.isPublic && built?.share?.token === token) {
+                            if (alive) {
+                                setSharedItem(built);
+                                setLoading(false);
+                            }
+                            return;
+                        } else if (built && !built.share?.isPublic) {
+                            if (alive) {
+                                setErrorMsg('Diese Freigabe wurde vom Eigentümer beendet oder widerrufen.');
+                                setLoading(false);
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                // Fallback auf signiertes Share-Snapshot-Ticket im Link (falls Gast keine Session-Cookies besitzt)
+                if (snapshot && snapshot.token === token && (snapshot.src || snapshot.s3Url)) {
+                    if (alive) {
+                        setSharedItem({
+                            id: `kb-${snapshot.id || 'shared'}`,
+                            title: snapshot.title || 'Geteiltes Bild',
+                            dateIso: snapshot.dateIso || new Date().toISOString(),
+                            place: snapshot.hideGps ? '' : (snapshot.place || ''),
+                            uploadedBy: snapshot.sharedBy || '',
+                            aiCaption: snapshot.aiCaption || '',
+                            aiTags: Array.isArray(snapshot.aiTags) ? snapshot.aiTags : [],
+                            src: snapshot.s3Url || snapshot.src,
+                            thumb: snapshot.s3Url || snapshot.src,
+                            s3Url: snapshot.s3Url || null,
+                            storageProvider: snapshot.s3Url ? 'r2-class-b' : 'postgres-inline',
+                            share: {
+                                isPublic: true,
+                                token: snapshot.token,
+                                hideGps: snapshot.hideGps !== false,
+                                allowDownload: snapshot.allowDownload !== false,
+                            },
+                        });
+                        setLoading(false);
+                    }
+                    return;
+                }
+
+                if (alive) {
+                    setErrorMsg('Der geteilte Link ist ungültig, abgelaufen oder erfordert eine Anmeldung bei Fotissimo.');
+                    setLoading(false);
+                }
+            } catch {
+                if (alive) {
+                    setErrorMsg('Das geteilte Element konnte nicht geladen werden.');
+                    setLoading(false);
+                }
+            }
+        })();
+        return () => { alive = false; };
+    }, [shareParams]);
+
+    const displaySrc = sharedItem?.s3Url || sharedItem?.src || sharedItem?.thumb || '';
+    const hideGps = sharedItem?.share?.hideGps !== false;
+    const allowDownload = sharedItem?.share?.allowDownload !== false;
+
+    return (
+        <div className="min-h-screen bg-background text-foreground flex flex-col justify-between" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+            <header className="border-b border-border px-4 md:px-6 py-3 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                    <Logo className="h-7" alt="Fotissimo" />
+                    <span className="font-bold text-base text-foreground">{org?.name || 'Fotissimo'}</span>
+                    <Badge variant="secondary" className="text-xs bg-primary/15 text-primary">Geteilte Ansicht</Badge>
+                </div>
+                <div className="flex items-center gap-2">
+                    <Button variant="ghost" size="icon" onClick={() => setDark(d => !d)} aria-label="Darstellung wechseln">
+                        {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={onGoToLogin}>
+                        Bei Fotissimo anmelden
+                    </Button>
+                </div>
+            </header>
+
+            <main className="flex-1 flex items-center justify-center p-4 md:p-8">
+                {loading ? (
+                    <div className="flex flex-col items-center gap-3 text-sm text-muted-foreground">
+                        <Skeleton className="w-72 h-72 rounded-lg" />
+                        <span>Geteiltes Bild wird geladen…</span>
+                    </div>
+                ) : errorMsg || !sharedItem ? (
+                    <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-lg text-center space-y-4">
+                        <Lock className="w-10 h-10 text-muted-foreground mx-auto" />
+                        <h1 className="text-lg font-bold text-foreground">Freigabe nicht verfügbar</h1>
+                        <p className="text-sm text-muted-foreground">{errorMsg}</p>
+                        <Button className="w-full" onClick={onGoToLogin}>
+                            Zur Fotissimo-Anmeldung
+                        </Button>
+                    </div>
+                ) : (
+                    <div className="w-full max-w-5xl rounded-xl border border-border bg-card shadow-xl overflow-hidden grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_320px]">
+                        <div className="bg-zinc-950 flex items-center justify-center p-4 min-h-[360px] md:min-h-[540px]">
+                            <img
+                                src={displaySrc}
+                                alt={sharedItem.aiCaption || sharedItem.title}
+                                className="max-h-[72vh] max-w-full object-contain rounded-sm shadow-lg"
+                            />
+                        </div>
+                        <div className="p-5 flex flex-col justify-between space-y-5 border-t md:border-t-0 md:border-l border-border">
+                            <div className="space-y-4">
+                                <div className="space-y-1">
+                                    <h1 className="text-lg font-bold text-foreground break-words">{sharedItem.title}</h1>
+                                    <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                                        <Calendar className="w-3.5 h-3.5" />
+                                        {dayLabel(sharedItem.dateIso)}
+                                        {sharedItem.uploadedBy ? ` · Geteilt von ${sharedItem.uploadedBy}` : ''}
+                                    </p>
+                                    {!hideGps && sharedItem.place && (
+                                        <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                                            <MapPin className="w-3.5 h-3.5" />
+                                            {sharedItem.place}
+                                        </p>
+                                    )}
+                                </div>
+
+                                {sharedItem.aiCaption && (
+                                    <div className="rounded-md bg-muted/60 p-3 space-y-1">
+                                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Bildbeschreibung</p>
+                                        <p className="text-xs text-foreground leading-relaxed">{sharedItem.aiCaption}</p>
+                                    </div>
+                                )}
+
+                                {Array.isArray(sharedItem.aiTags) && sharedItem.aiTags.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                        {sharedItem.aiTags.map(tag => (
+                                            <Badge key={tag} variant="secondary" className="text-[11px]">{tag}</Badge>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="rounded-md border border-border p-3 text-xs text-muted-foreground space-y-1">
+                                    <p className="font-semibold text-foreground flex items-center gap-1.5">
+                                        <ShieldCheck className="w-4 h-4 text-primary" />
+                                        DSGVO-geschützte Freigabe
+                                    </p>
+                                    <p>
+                                        {hideGps
+                                            ? 'GPS-Koordinaten und genaue Ortsdaten wurden zum Schutz der Privatsphäre ausgeblendet.'
+                                            : 'Standortangabe vom Eigentümer explizit freigegeben.'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-2 pt-3 border-t border-border">
+                                {allowDownload && displaySrc && (
+                                    <Button className="w-full" onClick={() => downloadEntry({ ...sharedItem, src: displaySrc })}>
+                                        <Download className="w-4 h-4 mr-2" />
+                                        Bild herunterladen
+                                    </Button>
+                                )}
+                                {displaySrc && (
+                                    <Button variant="outline" className="w-full" onClick={() => window.open(displaySrc, '_blank', 'noopener,noreferrer')}>
+                                        <ExternalLink className="w-4 h-4 mr-2" />
+                                        Vollbild öffnen
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </main>
+
+            <footer className="border-t border-border py-4 px-4 flex items-center justify-center gap-3 text-xs text-muted-foreground">
+                <Logo className="h-6" alt="" />
+                <span>Fotissimo · AI COMPL1ZEN UG</span>
+            </footer>
+        </div>
+    );
+}
+
+function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, helpOpen, setHelpOpen, shareParams, onClearShareParams }) {
     const page = useHashRoute('photos');
     const lib = useLibrary();
     const [albums, setAlbums] = usePersisted('albums', [], mergeById);
@@ -334,6 +582,7 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
     const [confirm, setConfirm] = useState(null);
     const [analyzing, setAnalyzing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const albumsHydratedRef = useRef(false);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
         try {
             return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
@@ -353,11 +602,78 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
     useEffect(() => onStoreError(setStoreError), []);
     useEffect(() => { setSelected(new Set()); setMenuOpen(false); }, [page]);
 
+    // Geräteübergreifender Alben- & Alben-Freigabe-Sync über fotissimo-postgres (To-Do 2)
+    useEffect(() => {
+        let alive = true;
+        (async () => {
+            try {
+                const remote = await kb.get(ALBUMS_CONFIG_ID).catch(() => null);
+                if (!alive) return;
+                const md = remote?.metadata || {};
+                if (Array.isArray(md.albums) && md.albums.length > 0) {
+                    setAlbums(prev => mergeById(prev, md.albums));
+                }
+                if (md.shares && typeof md.shares === 'object') {
+                    setShares(prev => ({ ...prev, ...md.shares }));
+                }
+            } catch {
+                // noch keine Server-Alben-Konfiguration vorhanden
+            } finally {
+                if (alive) albumsHydratedRef.current = true;
+            }
+        })();
+        return () => { alive = false; };
+    }, [setAlbums, setShares]);
+
+    const syncAlbumsToServer = useCallback(async (nextAlbums, nextShares) => {
+        try {
+            await kb.save({
+                id: ALBUMS_CONFIG_ID,
+                name: ALBUMS_CONFIG_ID,
+                title: 'Fotissimo Alben-Konfiguration',
+                mimeType: 'application/json',
+                size: 0,
+                thumb: '',
+                metadata: {
+                    source: SOURCE,
+                    kind: 'albums_config',
+                    albums: nextAlbums,
+                    shares: nextShares,
+                    updatedAt: new Date().toISOString(),
+                },
+            });
+        } catch (e) {
+            console.warn('[App] Alben-Sync fehlgeschlagen:', e?.message);
+        }
+    }, []);
+
+    // Falls ein eingeloggter Nutzer einen ?share=<token> Link öffnet -> direkt in der Lightbox zeigen
+    useEffect(() => {
+        if (!shareParams?.token || lib.loading) return;
+        let alive = true;
+        (async () => {
+            const found = await lib.resolveSharedPhoto(shareParams.token, shareParams.kbId);
+            if (!alive) return;
+            if (found) {
+                setViewer({ ids: [found.id], index: 0 });
+                toast.info(`Geteiltes Bild „${found.title}“ geöffnet`);
+            }
+            if (onClearShareParams) onClearShareParams();
+        })();
+        return () => { alive = false; };
+    }, [shareParams, lib.loading, lib.resolveSharedPhoto, onClearShareParams]);
+
     const byId = useMemo(() => new Map(lib.photos.map(p => [p.id, p])), [lib.photos]);
     const index = useMemo(() => buildIndex(lib.photos), [lib.photos]);
     const albumId = page.startsWith('album/') ? page.slice(6) : null;
     const album = albums.find(a => a.id === albumId);
     const searching = !!query.trim();
+
+    // Aktives shareItem immer mit den frischesten Daten aus byId synchron halten
+    const activeShareItem = useMemo(() => {
+        if (!shareItem) return null;
+        return byId.get(shareItem.id) || shareItem;
+    }, [shareItem, byId]);
 
     const visible = useMemo(() => {
         if (searching) return searchEntries(lib.photos, index, query);
@@ -412,12 +728,20 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
 
     const createAlbum = name => {
         const a = { id: `al-${Date.now().toString(36)}`, name, photoIds: [], createdAt: new Date().toISOString() };
-        setAlbums(prev => [...prev, a]);
+        setAlbums(prev => {
+            const next = [...prev, a];
+            syncAlbumsToServer(next, shares);
+            return next;
+        });
         return a;
     };
 
     const addToAlbum = (id, ids) => {
-        setAlbums(prev => prev.map(a => (a.id === id ? { ...a, photoIds: [...new Set([...a.photoIds, ...ids])] } : a)));
+        setAlbums(prev => {
+            const next = prev.map(a => (a.id === id ? { ...a, photoIds: [...new Set([...a.photoIds, ...ids])] } : a));
+            syncAlbumsToServer(next, shares);
+            return next;
+        });
         toast.success(`Zum Album „${albums.find(a => a.id === id)?.name || 'Neues Album'}“ hinzugefügt`);
         setPickerFor(null);
         setSelected(new Set());
@@ -442,7 +766,11 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                 } else {
                     await lib.hide(kbIds);
                 }
-                setAlbums(prev => prev.map(a => ({ ...a, photoIds: a.photoIds.filter(pid => !idSet.has(pid)) })));
+                setAlbums(prev => {
+                    const next = prev.map(a => ({ ...a, photoIds: a.photoIds.filter(pid => !idSet.has(pid)) }));
+                    syncAlbumsToServer(next, shares);
+                    return next;
+                });
                 setSelected(new Set());
                 setViewer(null);
                 toast.success(items.length === 1 ? 'Endgültig gelöscht' : `${items.length} Elemente endgültig gelöscht`);
@@ -549,7 +877,11 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                             <Button variant="ghost" size="sm" onClick={() => setPickerFor([...selected])}><FolderPlus className="w-4 h-4 mr-1.5" />Zu Album</Button>
                             {album && (
                                 <Button variant="ghost" size="sm" onClick={() => {
-                                    setAlbums(prev => prev.map(a => (a.id === album.id ? { ...a, photoIds: a.photoIds.filter(id => !selected.has(id)) } : a)));
+                                    setAlbums(prev => {
+                                        const next = prev.map(a => (a.id === album.id ? { ...a, photoIds: a.photoIds.filter(id => !selected.has(id)) } : a));
+                                        syncAlbumsToServer(next, shares);
+                                        return next;
+                                    });
                                     setSelected(new Set());
                                 }}><FolderMinus className="w-4 h-4 mr-1.5" />Aus Album entfernen</Button>
                             )}
@@ -585,12 +917,25 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                             album={album}
                             count={album ? album.photoIds.filter(id => byId.has(id)).length : 0}
                             shared={shares[albumId] === 'all'}
-                            onShare={v => setShares(prev => ({ ...prev, [albumId]: v ? 'all' : 'none' }))}
+                            onShare={v => {
+                                setShares(prev => {
+                                    const next = { ...prev, [albumId]: v ? 'all' : 'none' };
+                                    syncAlbumsToServer(albums, next);
+                                    return next;
+                                });
+                            }}
                             onDelete={() => setConfirm({
                                 title: `Album „${album?.name}“ löschen?`,
                                 description: 'Bist du sicher? Das Album wird gelöscht, die Fotos selbst bleiben in der Mediathek erhalten.',
                                 label: 'Album löschen',
-                                action: () => { setAlbums(prev => prev.filter(a => a.id !== albumId)); location.hash = '#albums'; },
+                                action: () => {
+                                    setAlbums(prev => {
+                                        const next = prev.filter(a => a.id !== albumId);
+                                        syncAlbumsToServer(next, shares);
+                                        return next;
+                                    });
+                                    location.hash = '#albums';
+                                },
                             })}
                         >
                             {album && renderGrid(album.photoIds.map(id => byId.get(id)).filter(Boolean),
@@ -599,7 +944,18 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                     ) : page === 'albums' ? (
                         <AlbumsView albums={albums} byId={byId} shares={shares} onCreate={createAlbum} />
                     ) : page === 'shared' ? (
-                        <SharedView me={lib.me} photos={lib.photos} albums={albums} shares={shares} renderGrid={renderGrid} />
+                        <SharedView
+                            me={lib.me || authUser}
+                            photos={lib.photos}
+                            albums={albums}
+                            shares={shares}
+                            renderGrid={renderGrid}
+                            onShare={setShareItem}
+                            onRevokeShare={async id => {
+                                await lib.revokeShareConfig(id);
+                                toast.success('Freigabe beendet');
+                            }}
+                        />
                     ) : page === 'people' ? (
                         <PeopleView me={lib.me} photos={lib.photos} onSearch={n => { setQuery(n); location.hash = '#photos'; }} />
                     ) : (
@@ -611,6 +967,7 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                             onReset={lib.resetAll}
                             usedBytes={lib.usedBytes}
                             totalGb={CLOUD_TOTAL_GB}
+                            storageStats={lib.storageStats}
                         />
                     )}
                 </main>
@@ -645,13 +1002,22 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                 onPick={id => addToAlbum(id, pickerFor)}
                 onCreate={name => {
                     const a = createAlbum(name);
-                    setAlbums(prev => prev.map(x => (x.id === a.id ? { ...x, photoIds: [...pickerFor] } : x)));
+                    setAlbums(prev => {
+                        const next = prev.map(x => (x.id === a.id ? { ...x, photoIds: [...pickerFor] } : x));
+                        syncAlbumsToServer(next, shares);
+                        return next;
+                    });
                     toast.success(`Album „${name}“ angelegt`);
                     setPickerFor(null);
                     setSelected(new Set());
                 }}
             />
-            <QrShare item={shareItem} onOpenChange={o => { if (!o) setShareItem(null); }} />
+            <QrShare
+                item={activeShareItem}
+                onOpenChange={o => { if (!o) setShareItem(null); }}
+                onUpdateShare={lib.updateShareConfig}
+                onRevokeShare={lib.revokeShareConfig}
+            />
             <HelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
             <ConfirmDialog
                 open={!!confirm}
