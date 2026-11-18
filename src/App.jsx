@@ -835,16 +835,7 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
         setAnalyzing(false);
     }
 }
-
-        } catch {
-            toast.error('Bildanalyse konnte nicht abgeschlossen werden', { description:
-                'Bitte Verbindung und Analyseanbindung prüfen. Es wird keine Ersatzbeschreibung erzeugt.',
-        });
-        } finally {
-            setAnalyzing(false);
-        }
-    }
-
+       
     const createAlbum = name => {
         const a = { id: `al-${Date.now().toString(36)}`, name, photoIds: [], createdAt: new Date().toISOString() };
         setAlbums(prev => {
