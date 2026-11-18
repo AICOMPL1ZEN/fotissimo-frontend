@@ -464,6 +464,18 @@ async function deleteKbEntry(rawId) {
 }
 
 export const kb = guardedProxy("kb", {
+
+getPublic: async (id, token) => {
+  const res = await publicKbApi(id, token);
+  const item = res?.item || res;
+
+  if (!res?.ok || !item?.id) {
+    throw new Error(res?.error || "Freigabe nicht verfügbar");
+  }
+
+  return normalizeKbRecord(item);
+},
+  
   search: async (_query = "", options = {}) => {
     await ensureKbLoaded();
     try {
