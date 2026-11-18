@@ -13,7 +13,7 @@ import { SOURCE } from '@/data/sample.js';
 import { buildFromDetail } from '@/hooks/useLibrary.js';
 import { imageThumb, videoPoster, readFileAsDataUrl } from '@/lib/thumbs.js';
 import { readExif, formatBytes } from '@/lib/exif.js';
-import { analyzeImage, resolveGeoLocation } from '@/lib/analyze.js';
+import { analyzeImage, resolveGeoLocation, buildContextualAltText, sanitizeAltText } from '@/lib/analyze.js';
 
 export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
     const [items, setItems] = useState([]);
@@ -229,11 +229,19 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                     gpsLng: Number.isFinite(Number(lng)) ? Number(lng) : undefined,
                 };
 
-                // 3. DAM-Bildanalyse (Kategorie, Beschreibungsvorschlag, Schlagwörter, Text)
-                let damResult = { category: 'Event & Konferenz', tags: [], caption: '', text: '' };
+                // 3. DAM-Bildanalyse (Kategorie, Beschreibungsvorschlag, Barrierefreier Alt-Text, Schlagwörter, Text)
+                let damResult = {
+                    category: 'Event & Konferenz',
+                    tags: [],
+                    caption: '',
+                    altText: '',
+                    isDecorative: false,
+                    altContext: 'standard',
+                    text: '',
+                };
                 if (runAi && !isVideo && thumbDataUrl) {
                     try {
-                        setStatusText(`DAM-Analyse & Kategorisierung (${i + 1}/${items.length}): ${file.name} …`);
+                        setStatusText(`DAM-Analyse & WCAG Alt-Text (${i + 1}/${items.length}): ${file.name} …`);
                         const r = await analyzeImage(thumbDataUrl, {
                             filename: file.name,
                             exif: fileMeta,
@@ -245,6 +253,9 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                                 category: r.category || 'Event & Konferenz',
                                 tags: Array.isArray(r.tags) ? r.tags : [],
                                 caption: r.caption || '',
+                                altText: r.altText || '',
+                                isDecorative: Boolean(r.isDecorative),
+                                altContext: r.altContext || (r.isDecorative ? 'decorative' : 'standard'),
                                 text: r.text || '',
                             };
                         }
@@ -262,6 +273,24 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                     ])
                 );
 
+                const finalAltText = damResult.isDecorative
+                    ? ''
+                    : sanitizeAltText(
+                          damResult.altText ||
+                              buildContextualAltText(
+                                  {
+                                      category: damResult.category,
+                                      title: cleanTitle,
+                                      filename: file.name,
+                                      event: eventTitle.trim(),
+                                      location: resolvedPlace,
+                                      caption: damResult.caption,
+                                      text: damResult.text,
+                                  },
+                                  'standard'
+                              )
+                      );
+
                 // 4. Metadaten exakt in der Struktur, die useLibrary.js -> buildFromDetail(d) erwartet
                 const metadata = {
                     source: SOURCE,
@@ -274,6 +303,9 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                     tags: combinedTags,
                     albumIds: [],
                     notes: damResult.caption || '',
+                    altText: finalAltText,
+                    isDecorative: Boolean(damResult.isDecorative),
+                    altContext: damResult.altContext || 'standard',
                     rating: 0,
                     favorite: false,
                     thumb: thumbDataUrl,
@@ -285,6 +317,7 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                     uploadedAt: nowIso,
                     aiTags: damResult.tags,
                     aiCaption: damResult.caption || '',
+                    aiAltText: finalAltText,
                     aiText: damResult.text || '',
                     fileMeta,
                     history: [],
@@ -316,8 +349,8 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
             setProgress(100);
             toast.success(
                 created.length === 1
-                    ? '1 Medium auf Server gespeichert & analysiert'
-                    : `${created.length} Medien auf Server gespeichert & analysiert`
+                    ? '1 Medium inkl. WCAG Alt-Text gespeichert'
+                    : `${created.length} Medien inkl. WCAG Alt-Texte gespeichert`
             );
             resetForm();
             onOpenChange?.(false);
@@ -384,7 +417,7 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                             Tippen zum Auswählen oder Dateien hierher ziehen
                         </p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                            Automatisches Auslesen von EXIF-Kameradaten, Objektiv, Aufnahmedatum, GPS-Ort & DAM-Kategorisierung
+                            Automatisches Auslesen von EXIF-Kameradaten, GPS-Ort, DAM-Kategorisierung & barrierefreiem Alt-Text (WCAG 2.2)
                         </p>
                     </div>
 
@@ -524,10 +557,10 @@ export default function UploadDialog({ open, onOpenChange, me, onUploaded }) {
                             <Sparkles className="w-4 h-4 text-primary shrink-0" />
                             <div>
                                 <p className="text-xs font-semibold text-foreground">
-                                    Vollständige DAM-Analyse (Kategorie, Beschreibungsvorschlag & Schlagwörter)
+                                    DAM-Analyse & barrierefreier KI-Alt-Text (WCAG 2.2 / BITV 2.0)
                                 </p>
                                 <p className="text-[11px] text-muted-foreground">
-                                    Kombiniert Bildanalyse, Lichtstimmung, EXIF-Kameradaten, Aufnahmedatum & GPS-Ort
+                                    Erzeugt Kategorie, Archiv-Beschreibung, Screenreader-Alt-Text & Schlagwörter
                                 </p>
                             </div>
                         </div>
