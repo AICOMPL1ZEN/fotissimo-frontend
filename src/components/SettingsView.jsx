@@ -148,7 +148,7 @@ export default function SettingsView({
                                     </p>
                                     <p className="text-xs text-muted-foreground mt-0.5">
                                         Persistente Speicherung von EXIF/GPS-Metadaten, KI-Schlagwörtern, Alben, Freigabe-Tokens und 1280px-HD-WebP-Vorschauen über{' '}
-                                        <span className="font-mono">api.fotissimo.compl1zen.de</span>.
+                                        <span className="font-mono">fotissimo-api.compl1zen.de</span>.
                                     </p>
                                 </div>
                             </div>

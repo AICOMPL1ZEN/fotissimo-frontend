@@ -2,7 +2,7 @@
 
 **Betreiber:** AI COMPL1ZEN UG (haftungsbeschränkt)  
 **Frontend-URL:** https://fotissimo.compl1zen.de  
-**Backend-API:** https://api.fotissimo.compl1zen.de  
+**Backend-API:** https://fotissimo-api.compl1zen.de  
 **Aktuelle Version:** `v1.4.0` (Stand: 18.11.2026)
 
 ---

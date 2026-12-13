@@ -1,6 +1,6 @@
 /**
  * Production Entkopplungs-Adapter (Ersatz für @nuwacom/sdk)
- * - Auth & User: Verbunden mit https://api.fotissimo.compl1zen.de
+ * - Auth & User: Verbunden mit https://fotissimo-api.compl1zen.de
  * - KB (Mediathek): PostgreSQL-Sync via /kb + optionaler S3-Presigned-Upload + IndexedDB-Cache
  * - Store (UI-Settings): Persistiert via localStorage
  */
@@ -11,7 +11,7 @@ function resolveApiBaseUrl() {
   if (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.VITE_API_URL) {
     return String(import.meta.env.VITE_API_URL).replace(/\/+$/, "");
   }
-  return "https://api.fotissimo.compl1zen.de";
+  return "https://fotissimo-api.compl1zen.de";
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();

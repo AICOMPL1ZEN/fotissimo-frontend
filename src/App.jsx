@@ -389,7 +389,7 @@ function PublicShareGuestView({ shareParams, org, dark, setDark, onGoToLogin }) 
                                if (kbId && token) {
                     const cleanId = String(kbId).replace(/^kb-/, '');
                     const apiBase = window.location.hostname.endsWith('compl1zen.de')
-                        ? 'https://api.fotissimo.compl1zen.de'
+                        ? 'https://fotissimo-api.compl1zen.de'
                         : '';
                     const res = await fetch(
                         `${apiBase}/public/kb/${encodeURIComponent(cleanId)}?token=${encodeURIComponent(token)}`,
