@@ -10,7 +10,7 @@ export const ACCENTS = [
     { id: 'ink', label: 'Tinte', hex: '#0F172A', light: '222 47% 11%', dark: '210 40% 92%' },
 ];
 
-export const CLOUD_TOTAL_GB = 15;
+export const CLOUD_TOTAL_GB = 1; // Testphase: 1 GB Kontingent-Anzeige (Server-Enforcement folgt spaeter)
 export const FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const VIDEO_MAX_SECONDS = 120;
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
