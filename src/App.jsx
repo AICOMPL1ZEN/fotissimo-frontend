@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Alert, AlertTitle, AlertDescription, Button, Badge, Skeleton } from '@shadcn/ui';
 import { toast } from 'sonner';
 import {
-    ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, Trash2,
+    ShieldCheck, X, Download, FolderPlus, FolderMinus, Star, Trash2, CheckCheck,
     Upload, User, LogOut, Mail, MailCheck, Sun, Moon, HelpCircle,
     ExternalLink, Lock, Calendar, MapPin
 } from 'lucide-react';
@@ -1015,9 +1015,16 @@ function AuthenticatedApp({ authUser, onLogout, org, setOrg, dark, setDark, help
                         </Alert>
                     ) : searching || TITLES[page] || !['albums', 'shared', 'people', 'settings'].includes(page) && !albumId ? (
                         <section className="space-y-4">
-                            <h1 className="text-2xl font-bold text-foreground">
-                                {searching ? `Suchergebnisse · ${visible.length}` : TITLES[page] || 'Fotos'}
-                            </h1>
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <h1 className="text-2xl font-bold text-foreground">
+                                    {searching ? `Suchergebnisse · ${visible.length}` : TITLES[page] || 'Fotos'}
+                                </h1>
+                                {visible.length > 0 && (
+                                    <Button variant="outline" size="sm" onClick={() => setSelected(new Set(visible.map(p => p.id)))}>
+                                        <CheckCheck className="w-4 h-4 mr-1.5" />Alle auswählen
+                                    </Button>
+                                )}
+                            </div>
                             {lib.loading ? loadingGrid : renderGrid(visible, emptyState, {
                                 grouped: !searching, onEndReached: lib.ensureMore, loadingMore: !lib.backgroundDone,
                             })}
