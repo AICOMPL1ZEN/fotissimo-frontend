@@ -105,6 +105,7 @@ export default function TopBar({
                         </>
                     )}
                 </a>
+                )}
 
                 <SearchField query={query} onQuery={onQuery} className="hidden md:block flex-1 max-w-2xl mx-auto" />
                 <div className="flex-1 md:hidden" />
