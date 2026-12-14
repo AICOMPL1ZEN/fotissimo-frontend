@@ -8,6 +8,7 @@ import {
     Cloud, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import { formatBytes } from '@/lib/exif.js';
+import Logo from '@/components/Logo.jsx';
 
 const PRIMARY_ITEMS = [
     { id: 'photos', label: 'Fotos', icon: Image },
@@ -169,9 +170,13 @@ export default function Sidebar({
                         }`}
                     >
                         {!collapsed && (
-                            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                                Menü
-                            </span>
+                            <a
+                                href="#photos"
+                                className="rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                aria-label="Fotissimo – zu den Fotos"
+                            >
+                                <Logo className="h-6" />
+                            </a>
                         )}
                         <Button
                             type="button"

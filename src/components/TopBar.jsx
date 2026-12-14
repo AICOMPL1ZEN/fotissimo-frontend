@@ -89,6 +89,7 @@ export default function TopBar({
                     </Button>
                 )}
 
+                {(!isDesktop || sidebarCollapsed) && (
                 <a
                     href="#photos"
                     className="flex items-center gap-3 shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
